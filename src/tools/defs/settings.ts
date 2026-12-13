@@ -1,0 +1,83 @@
+import { eq } from "drizzle-orm";
+import { z } from "zod";
+import {
+  memberSettingsSchema,
+  mergeSettings,
+  resolveMemberSettings,
+  resolveTeamSettings,
+  teamSettingsSchema,
+} from "../../domain/settings";
+import { members, teams } from "../../store/schema";
+import { getTeam } from "../helpers";
+import { defineTool, ok, ToolError } from "../types";
+
+function currentMember(ctx: Parameters<typeof getTeam>[0]) {
+  const m = ctx.db.select().from(members).where(eq(members.id, ctx.actor.memberId)).get();
+  if (!m) throw new ToolError("not_found", "멤버를 찾을 수 없어요.");
+  return m;
+}
+
+export const getSettingsTool = defineTool({
+  name: "get_settings",
+  description:
+    "Team settings (lunch/feedback time, workdays, algorithm parameters) or the caller's personal settings.",
+  input: z.object({ scope: z.enum(["team", "me"]).default("me") }),
+  effect: "read",
+  handler: (ctx, { scope }) => {
+    if (scope === "team") {
+      const team = getTeam(ctx);
+      return ok({
+        scope,
+        timezone: team.timezone,
+        location: { lat: team.lat, lng: team.lng, address: team.address },
+        settings: resolveTeamSettings(team.settings),
+      });
+    }
+    return ok({ scope, settings: resolveMemberSettings(currentMember(ctx).settings) });
+  },
+});
+
+export const updateSettingsTool = defineTool({
+  name: "update_settings",
+  description:
+    "Updates settings with a partial patch in camelCase. Personal (scope=me): temperature (adventure level), " +
+    "maxDistance (m), budget (KRW), feedbackDm. Team (scope=team, admin only, needs confirmation): lunchTime, " +
+    "feedbackTime ('HH:MM'), workdays, skipHolidays, recommendCount, maxDistance, algo.{parameter}. Use null to reset.",
+  input: z.object({
+    scope: z.enum(["team", "me"]).default("me"),
+    patch: z.record(z.string(), z.unknown()),
+  }),
+  effect: "write",
+  confirm: (input) => input.scope === "team",
+  summarize: (input) => `팀 설정을 바꿔요: ${JSON.stringify(input.patch)}`,
+  handler: (ctx, input) => {
+    if (input.scope === "team") {
+      if (ctx.actor.role !== "admin")
+        throw new ToolError("forbidden", "팀 설정은 관리자만 바꿀 수 있어요.");
+      const team = getTeam(ctx);
+      const next = mergeSettings(team.settings, input.patch);
+      const parsed = teamSettingsSchema.safeParse(next);
+      if (!parsed.success) throw new ToolError("invalid_input", z.prettifyError(parsed.error));
+      ctx.db.update(teams).set({ settings: next }).where(eq(teams.id, team.id)).run();
+      return ok(
+        { scope: input.scope, settings: parsed.data },
+        { scope: "team", id: team.id, previous: team.settings },
+      );
+    }
+    const member = currentMember(ctx);
+    const next = mergeSettings(member.settings, input.patch);
+    const parsed = memberSettingsSchema.safeParse(next);
+    if (!parsed.success) throw new ToolError("invalid_input", z.prettifyError(parsed.error));
+    ctx.db.update(members).set({ settings: next }).where(eq(members.id, member.id)).run();
+    return ok(
+      { scope: input.scope, settings: parsed.data },
+      { scope: "me", id: member.id, previous: member.settings },
+    );
+  },
+  undo: (ctx, data: { scope: "team" | "me"; id: string; previous: Record<string, unknown> }) => {
+    if (data.scope === "team")
+      ctx.db.update(teams).set({ settings: data.previous }).where(eq(teams.id, data.id)).run();
+    else
+      ctx.db.update(members).set({ settings: data.previous }).where(eq(members.id, data.id)).run();
+  },
+});

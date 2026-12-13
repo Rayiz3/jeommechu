@@ -1,0 +1,197 @@
+import { and, eq, gt, gte, isNotNull } from "drizzle-orm";
+import {
+  addDays,
+  type Constraints,
+  type CoreMember,
+  type DateStr,
+  planExploration,
+  type RecommendResult,
+  randomSeed,
+  recommend,
+  type ScoreInput,
+} from "../core";
+import { newId } from "../domain/ids";
+import { resolveMemberSettings, resolveTeamSettings } from "../domain/settings";
+import type { DB } from "../store/db";
+import {
+  bans,
+  type DailySession,
+  dailySessions,
+  feedback,
+  type Member,
+  members,
+  places,
+  type Team,
+  teams,
+  visits,
+} from "../store/schema";
+import { activePlaces, aspectSignals, toCorePlace } from "./places";
+
+const HISTORY_DAYS = 365;
+
+export function teamMembers(db: DB, teamId: string): Member[] {
+  return db.select().from(members).where(eq(members.teamId, teamId)).all();
+}
+
+/** Team members minus those who skipped today. */
+export function participants(db: DB, team: Team, session: DailySession | null): Member[] {
+  const skipped = new Set(session?.skippedMemberIds ?? []);
+  return teamMembers(db, team.id).filter((m) => !skipped.has(m.id));
+}
+
+/** Assembles the pure core input from the database (DESIGN.md 4). */
+export function buildScoreInput(
+  db: DB,
+  team: Team,
+  today: DateStr,
+  who: Member[],
+  constraints: Constraints = {},
+): ScoreInput {
+  const settings = resolveTeamSettings(team.settings);
+  const since = addDays(today, -HISTORY_DAYS);
+  const signals = aspectSignals(db, team.id, today);
+
+  const visitRows = db
+    .select({ placeId: visits.placeId, date: visits.date, genre: places.genre })
+    .from(visits)
+    .innerJoin(places, eq(places.id, visits.placeId))
+    .where(and(eq(visits.teamId, team.id), gte(visits.date, since)))
+    .all();
+
+  const ratingRows = db
+    .select({ memberId: feedback.memberId, placeId: feedback.placeId, rating: feedback.rating })
+    .from(feedback)
+    .where(and(eq(feedback.teamId, team.id), gte(feedback.date, since), isNotNull(feedback.rating)))
+    .all();
+
+  const banRows = db
+    .select()
+    .from(bans)
+    .where(and(eq(bans.teamId, team.id), gt(bans.until, today)))
+    .all();
+
+  const memberSettings = who.map((m) => ({ member: m, s: resolveMemberSettings(m.settings) }));
+  const coreMembers: CoreMember[] = memberSettings.map(({ member, s }) => ({
+    id: member.id,
+    budget: s.budget,
+    maxDistance: s.maxDistance,
+  }));
+  const temps = memberSettings.map(({ s }) => s.temperature).filter((t): t is number => t !== null);
+  const params = {
+    ...settings.algo,
+    temperature:
+      temps.length > 0
+        ? temps.reduce((a, b) => a + b, 0) / temps.length
+        : settings.algo.temperature,
+  };
+
+  return {
+    today,
+    places: activePlaces(db, team.id).map((p) => toCorePlace(p, team, signals)),
+    visits: visitRows,
+    ratings: ratingRows.map((r) => ({ ...r, rating: r.rating! })),
+    members: coreMembers,
+    bans: banRows.map((b) => ({ placeId: b.placeId, until: b.until, memberId: b.memberId })),
+    params,
+    constraints: {
+      ...constraints,
+      maxDistance: constraints.maxDistance ?? settings.maxDistance ?? undefined,
+    },
+  };
+}
+
+export function getSession(db: DB, teamId: string, date: DateStr): DailySession | null {
+  return (
+    db
+      .select()
+      .from(dailySessions)
+      .where(and(eq(dailySessions.teamId, teamId), eq(dailySessions.date, date)))
+      .get() ?? null
+  );
+}
+
+export interface OpenTodayResult {
+  session: DailySession;
+  created: boolean;
+  result: RecommendResult | null;
+}
+
+/**
+ * Creates today's session with a fresh recommendation, once per team per day.
+ * Adds exploration credit and spends it when an exploration slot was filled.
+ */
+export function openToday(
+  db: DB,
+  team: Team,
+  today: DateStr,
+  seed = randomSeed(),
+): OpenTodayResult {
+  const existing = getSession(db, team.id, today);
+  if (existing) return { session: existing, created: false, result: null };
+
+  const settings = resolveTeamSettings(team.settings);
+  const plan = planExploration(team.exploreCredit, settings.algo.exploreEpsilon);
+  const input = buildScoreInput(db, team, today, participants(db, team, null));
+  const result = recommend({
+    ...input,
+    count: settings.recommendCount,
+    exploreSlots: plan.slots,
+    seed,
+  });
+
+  const session = db.transaction((tx) => {
+    tx.update(teams)
+      .set({ exploreCredit: plan.credit - result.exploreUsed })
+      .where(eq(teams.id, team.id))
+      .run();
+    return tx
+      .insert(dailySessions)
+      .values({
+        id: newId("s"),
+        teamId: team.id,
+        date: today,
+        candidates: result.picks.map((p) => ({
+          placeId: p.place.id,
+          slot: p.slot,
+          probability: p.probability,
+        })),
+        shownPlaceIds: result.picks.map((p) => p.place.id),
+        seed,
+        exploreUsed: result.exploreUsed,
+      })
+      .returning()
+      .get();
+  });
+  return { session, created: true, result };
+}
+
+/** Replaces today's candidates, excluding everything already shown today. */
+export function rerollToday(
+  db: DB,
+  team: Team,
+  session: DailySession,
+  constraints: Constraints,
+  seed = randomSeed(),
+): { session: DailySession; result: RecommendResult } {
+  const settings = resolveTeamSettings(team.settings);
+  const input = buildScoreInput(db, team, session.date, participants(db, team, session), {
+    ...constraints,
+    excludePlaceIds: [...(constraints.excludePlaceIds ?? []), ...session.shownPlaceIds],
+  });
+  const result = recommend({ ...input, count: settings.recommendCount, exploreSlots: 0, seed });
+  const updated = db
+    .update(dailySessions)
+    .set({
+      candidates: result.picks.map((p) => ({
+        placeId: p.place.id,
+        slot: p.slot,
+        probability: p.probability,
+      })),
+      shownPlaceIds: [...session.shownPlaceIds, ...result.picks.map((p) => p.place.id)],
+      seed,
+    })
+    .where(eq(dailySessions.id, session.id))
+    .returning()
+    .get();
+  return { session: updated, result };
+}

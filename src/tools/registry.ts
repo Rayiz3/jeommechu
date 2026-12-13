@@ -1,0 +1,183 @@
+import { and, desc, eq, isNotNull, isNull, lt } from "drizzle-orm";
+import { z } from "zod";
+import { newToken } from "../domain/ids";
+import { confirmTokens, events } from "../store/schema";
+import {
+  defineTool,
+  type InvokeResult,
+  ok,
+  type ToolContext,
+  type ToolDef,
+  ToolError,
+} from "./types";
+
+const CONFIRM_TTL_MS = 10 * 60 * 1000;
+
+/**
+ * Single registry of every tool (DESIGN.md 7). Slack, MCP and CLI adapters all
+ * call `invoke`, which validates input, checks roles, handles two-step
+ * confirmation and writes the event log used by `undo`.
+ */
+export class ToolRegistry {
+  private readonly tools = new Map<string, ToolDef<any>>();
+
+  constructor(defs: ToolDef<any>[]) {
+    for (const def of [...defs, ...this.systemTools()]) {
+      if (this.tools.has(def.name)) throw new Error(`duplicate tool: ${def.name}`);
+      this.tools.set(def.name, def);
+    }
+  }
+
+  list(): ToolDef<any>[] {
+    return [...this.tools.values()];
+  }
+
+  get(name: string): ToolDef<any> {
+    const def = this.tools.get(name);
+    if (!def) throw new ToolError("not_found", `알 수 없는 도구: ${name}`);
+    return def;
+  }
+
+  /** JSON Schema of each tool, as given to LLMs and MCP clients. */
+  schemas(): { name: string; description: string; effect: string; inputSchema: unknown }[] {
+    return this.list().map((t) => ({
+      name: t.name,
+      description: t.description,
+      effect: t.effect,
+      inputSchema: z.toJSONSchema(t.input, { io: "input" }),
+    }));
+  }
+
+  async invoke(name: string, rawInput: unknown, ctx: ToolContext): Promise<InvokeResult> {
+    const def = this.get(name);
+    const input = this.parse(def, rawInput);
+    if (def.role === "admin" && ctx.actor.role !== "admin") {
+      throw new ToolError("forbidden", `'${name}'은(는) 관리자만 실행할 수 있어요.`);
+    }
+    const needsConfirm =
+      typeof def.confirm === "function"
+        ? def.confirm(input, ctx)
+        : (def.confirm ?? def.effect === "destructive");
+    if (needsConfirm) return this.requestConfirmation(def, input, ctx);
+    return this.execute(def, input, ctx);
+  }
+
+  private parse(def: ToolDef<any>, rawInput: unknown): unknown {
+    const parsed = def.input.safeParse(rawInput ?? {});
+    if (!parsed.success) {
+      throw new ToolError("invalid_input", z.prettifyError(parsed.error), parsed.error.issues);
+    }
+    return parsed.data;
+  }
+
+  private async execute(
+    def: ToolDef<any>,
+    input: unknown,
+    ctx: ToolContext,
+  ): Promise<InvokeResult> {
+    const out = await def.handler(ctx, input);
+    // `confirm` only wraps another tool, whose own event is logged by the nested execute
+    if (def.effect === "read" || def.name === "confirm")
+      return { status: "ok", result: out.result };
+    const row = ctx.db
+      .insert(events)
+      .values({
+        teamId: ctx.actor.teamId,
+        actorId: ctx.actor.memberId,
+        tool: def.name,
+        input: input ?? {},
+        result: out.result ?? null,
+        undo: out.undo ?? null,
+        source: ctx.source,
+        rawText: ctx.rawText ?? null,
+        createdAt: ctx.now,
+      })
+      .returning({ id: events.id })
+      .get();
+    return { status: "ok", result: out.result, eventId: row.id };
+  }
+
+  private requestConfirmation(def: ToolDef<any>, input: unknown, ctx: ToolContext): InvokeResult {
+    const token = newToken();
+    const expiresAt = new Date(ctx.now.getTime() + CONFIRM_TTL_MS);
+    const summary = def.summarize?.(input, ctx) ?? `${def.name} 실행`;
+    ctx.db.delete(confirmTokens).where(lt(confirmTokens.expiresAt, ctx.now)).run();
+    ctx.db
+      .insert(confirmTokens)
+      .values({
+        token,
+        teamId: ctx.actor.teamId,
+        actorId: ctx.actor.memberId,
+        tool: def.name,
+        input: input ?? {},
+        summary,
+        expiresAt,
+      })
+      .run();
+    return { status: "needs_confirmation", token, summary, expiresAt: expiresAt.toISOString() };
+  }
+
+  private systemTools(): ToolDef<any>[] {
+    const confirm = defineTool({
+      name: "confirm",
+      description:
+        "Executes an action that returned requires_confirmation, after the user explicitly agreed. " +
+        "Never call this without asking the user first.",
+      input: z.object({ token: z.string().describe("Token from the needs_confirmation result") }),
+      effect: "write",
+      handler: async (ctx, { token }) => {
+        const row = ctx.db.select().from(confirmTokens).where(eq(confirmTokens.token, token)).get();
+        if (!row || row.actorId !== ctx.actor.memberId || row.teamId !== ctx.actor.teamId) {
+          throw new ToolError("not_found", "확인 토큰이 없거나 다른 사용자의 토큰이에요.");
+        }
+        ctx.db.delete(confirmTokens).where(eq(confirmTokens.token, token)).run();
+        if (row.expiresAt.getTime() < ctx.now.getTime()) {
+          throw new ToolError("conflict", "확인 시간이 지났어요. 다시 요청해 주세요.");
+        }
+        const res = await this.execute(this.get(row.tool), row.input, ctx);
+        return ok({ tool: row.tool, summary: row.summary, ...res });
+      },
+    });
+
+    const undo = defineTool({
+      name: "undo",
+      description: "Reverts the caller's most recent change, or a specific event by id.",
+      input: z.object({ event_id: z.number().int().optional() }),
+      effect: "write",
+      handler: (ctx, { event_id }) => {
+        const base = and(
+          eq(events.teamId, ctx.actor.teamId),
+          isNull(events.undoneAt),
+          isNotNull(events.undo),
+        );
+        const row =
+          event_id !== undefined
+            ? ctx.db
+                .select()
+                .from(events)
+                .where(and(base, eq(events.id, event_id)))
+                .get()
+            : ctx.db
+                .select()
+                .from(events)
+                .where(and(base, eq(events.actorId, ctx.actor.memberId)))
+                .orderBy(desc(events.id))
+                .limit(1)
+                .get();
+        if (!row) throw new ToolError("not_found", "되돌릴 변경이 없어요.");
+        if (row.actorId !== ctx.actor.memberId && ctx.actor.role !== "admin") {
+          throw new ToolError("forbidden", "다른 사람의 변경은 관리자만 되돌릴 수 있어요.");
+        }
+        const def = this.get(row.tool);
+        if (!def.undo) throw new ToolError("conflict", `'${row.tool}'은(는) 되돌릴 수 없어요.`);
+        ctx.db.transaction(() => {
+          def.undo!(ctx, row.undo);
+          ctx.db.update(events).set({ undoneAt: ctx.now }).where(eq(events.id, row.id)).run();
+        });
+        return ok({ undoneEventId: row.id, tool: row.tool });
+      },
+    });
+
+    return [confirm, undo];
+  }
+}

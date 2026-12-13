@@ -1,0 +1,431 @@
+import { and, eq, isNull } from "drizzle-orm";
+import { z } from "zod";
+import { GENRE_IDS } from "../../domain/genres";
+import { newId } from "../../domain/ids";
+import { placeDetail } from "../../services/detail";
+import { activePlaces, searchPlaces } from "../../services/places";
+import { matchScore } from "../../services/search";
+import { places } from "../../store/schema";
+import { getTeam, placeIdField, placeView, requirePlace } from "../helpers";
+import { defineTool, ok, type ToolContext, ToolError } from "../types";
+
+const genreField = z.enum(GENRE_IDS).describe(`Genre ID: ${GENRE_IDS.join(", ")}`);
+const price = z.number().int().min(0).max(1_000_000);
+
+const mapPlaceInput = z.object({
+  source_id: z.string(),
+  name: z.string(),
+  category: z.string(),
+  genre: genreField,
+  lat: z.number(),
+  lng: z.number(),
+  address: z.string().nullable().optional(),
+  url: z.string().nullable().optional(),
+});
+
+function requireMap(ctx: ToolContext) {
+  if (!ctx.map) {
+    throw new ToolError(
+      "unavailable",
+      "지도 API가 설정되지 않았어요. KAKAO_REST_API_KEY 환경변수를 설정해 주세요.",
+    );
+  }
+  return ctx.map;
+}
+
+export const searchPlacesTool = defineTool({
+  name: "search_places",
+  description:
+    "Finds places in the team's pool by name, genre or vague wording (typos and Korean initial consonants are OK). " +
+    "Use it to turn phrases like '어제 그 국밥집' into a place ID before other tools.",
+  input: z.object({
+    query: z.string().min(1),
+    include_removed: z.boolean().optional(),
+    limit: z.number().int().min(1).max(30).optional(),
+  }),
+  effect: "read",
+  handler: (ctx, input) => {
+    const team = getTeam(ctx);
+    const hits = searchPlaces(ctx.db, team.id, input.query, {
+      includeRemoved: input.include_removed,
+      limit: input.limit,
+    });
+    return ok(hits.map((h) => ({ ...placeView(h.place, team), match: h.score })));
+  },
+});
+
+export const listPlacesTool = defineTool({
+  name: "list_places",
+  description: "Lists places in the pool with optional filters.",
+  input: z.object({
+    genre: genreField.optional(),
+    max_distance: z.number().positive().optional(),
+    price_max: price.optional(),
+    sort: z.enum(["distance", "name", "price"]).optional(),
+    include_removed: z.boolean().optional(),
+    limit: z.number().int().min(1).max(500).optional(),
+  }),
+  effect: "read",
+  handler: (ctx, input) => {
+    const team = getTeam(ctx);
+    const rows = input.include_removed
+      ? ctx.db.select().from(places).where(eq(places.teamId, team.id)).all()
+      : activePlaces(ctx.db, team.id);
+    let views = rows.map((p) => placeView(p, team));
+    if (input.genre) views = views.filter((v) => v.genre === input.genre);
+    if (input.max_distance)
+      views = views.filter((v) => v.distanceM !== null && v.distanceM <= input.max_distance!);
+    if (input.price_max)
+      views = views.filter((v) => v.price !== null && v.price <= input.price_max!);
+    const sort = input.sort ?? "distance";
+    const key = (v: (typeof views)[number]) =>
+      sort === "name"
+        ? 0
+        : sort === "price"
+          ? (v.price ?? Number.MAX_SAFE_INTEGER)
+          : (v.distanceM ?? Number.MAX_SAFE_INTEGER);
+    views.sort((a, b) => key(a) - key(b) || a.name.localeCompare(b.name));
+    return ok({ total: views.length, places: views.slice(0, input.limit ?? 100) });
+  },
+});
+
+export const searchMapTool = defineTool({
+  name: "search_map",
+  description:
+    "Searches restaurants on the map provider (Kakao) near the team location, to add a place that is not in the pool yet.",
+  input: z.object({ query: z.string().min(1) }),
+  effect: "read",
+  handler: async (ctx, { query }) => {
+    const team = getTeam(ctx);
+    const results = await requireMap(ctx).searchKeyword(query, team.lat, team.lng);
+    return ok(
+      results.map((r) => ({
+        source_id: r.sourceId,
+        name: r.name,
+        category: r.category,
+        genre: r.genre,
+        lat: r.lat,
+        lng: r.lng,
+        address: r.address,
+        url: r.url,
+        distanceM: r.distanceM,
+      })),
+    );
+  },
+});
+
+export const addPlaceTool = defineTool({
+  name: "add_place",
+  description:
+    "Adds a place to the pool, either from manual fields or from a search_map result (`map`). " +
+    "Refuses likely duplicates unless allow_duplicate is true.",
+  input: z
+    .object({
+      name: z.string().min(1).max(100).optional(),
+      genre: genreField.optional(),
+      price_min: price.optional(),
+      price_max: price.optional(),
+      distance_m: z
+        .number()
+        .int()
+        .min(0)
+        .max(50_000)
+        .optional()
+        .describe("Walking distance when coordinates are unknown"),
+      address: z.string().max(200).optional(),
+      lat: z.number().optional(),
+      lng: z.number().optional(),
+      hours: z.string().max(100).optional(),
+      note: z.string().max(500).optional(),
+      map: mapPlaceInput.optional().describe("A search_map result to import"),
+      allow_duplicate: z.boolean().optional(),
+    })
+    .refine((v) => v.map || (v.name && v.genre), { message: "name과 genre, 또는 map이 필요해요." }),
+  effect: "write",
+  handler: (ctx, input) => {
+    const team = getTeam(ctx);
+    const name = input.name ?? input.map!.name;
+    if (!input.allow_duplicate) {
+      const existing = activePlaces(ctx.db, team.id).find(
+        (p) =>
+          (input.map && p.source === "kakao" && p.sourceId === input.map.source_id) ||
+          matchScore(name, p.name) === 100,
+      );
+      if (existing) {
+        throw new ToolError(
+          "conflict",
+          `이미 풀에 있는 지점이에요: ${existing.name} (${existing.id})`,
+          {
+            place: placeView(existing, team),
+          },
+        );
+      }
+    }
+    const row = ctx.db
+      .insert(places)
+      .values({
+        id: newId("p"),
+        teamId: team.id,
+        name,
+        genre: input.genre ?? input.map!.genre,
+        category: input.map?.category ?? null,
+        lat: input.lat ?? input.map?.lat ?? null,
+        lng: input.lng ?? input.map?.lng ?? null,
+        address: input.address ?? input.map?.address ?? null,
+        distanceM: input.distance_m ?? null,
+        priceMin: input.price_min ?? null,
+        priceMax: input.price_max ?? null,
+        hours: input.hours ?? null,
+        note: input.note ?? null,
+        source: input.map ? "kakao" : "manual",
+        sourceId: input.map?.source_id ?? null,
+        sourceUrl: input.map?.url ?? null,
+        createdAt: ctx.now,
+      })
+      .returning()
+      .get();
+    return ok(placeView(row, team), { placeId: row.id });
+  },
+  undo: (ctx, data: { placeId: string }) => {
+    ctx.db
+      .update(places)
+      .set({ removedAt: ctx.now, removedReason: "undo" })
+      .where(eq(places.id, data.placeId))
+      .run();
+  },
+});
+
+export const importPlacesTool = defineTool({
+  name: "import_places",
+  description:
+    "Imports all restaurants within a radius of the team location from the map provider. " +
+    "Run with dry_run first to preview; the real import needs confirmation.",
+  input: z.object({
+    radius: z.number().int().min(100).max(3000).default(700),
+    dry_run: z.boolean().default(false),
+  }),
+  effect: "write",
+  confirm: (input) => !input.dry_run,
+  summarize: (input) => `팀 위치 반경 ${input.radius}m의 음식점을 지도에서 가져와 풀에 추가해요.`,
+  handler: async (ctx, input) => {
+    const team = getTeam(ctx);
+    if (team.lat === null || team.lng === null) {
+      throw new ToolError(
+        "invalid_input",
+        "팀 위치가 없어요. 먼저 `jmc location set`으로 위치를 설정해 주세요.",
+      );
+    }
+    const fetched = await requireMap(ctx).nearbyRestaurants(team.lat, team.lng, input.radius);
+    const known = new Set(
+      ctx.db
+        .select({ sourceId: places.sourceId })
+        .from(places)
+        .where(and(eq(places.teamId, team.id), eq(places.source, "kakao")))
+        .all()
+        .map((r) => r.sourceId),
+    );
+    const fresh = fetched.filter((p) => !known.has(p.sourceId));
+    const preview = fresh
+      .slice(0, 30)
+      .map((p) => ({ name: p.name, genre: p.genre, category: p.category, distanceM: p.distanceM }));
+    if (input.dry_run) {
+      return ok({
+        dryRun: true,
+        fetched: fetched.length,
+        toAdd: fresh.length,
+        added: 0,
+        skippedExisting: fetched.length - fresh.length,
+        preview,
+      });
+    }
+    const ids: string[] = [];
+    ctx.db.transaction((tx) => {
+      for (const p of fresh) {
+        const id = newId("p");
+        ids.push(id);
+        tx.insert(places)
+          .values({
+            id,
+            teamId: team.id,
+            name: p.name,
+            genre: p.genre,
+            category: p.category,
+            lat: p.lat,
+            lng: p.lng,
+            address: p.address,
+            source: "kakao",
+            sourceId: p.sourceId,
+            sourceUrl: p.url,
+            createdAt: ctx.now,
+          })
+          .run();
+      }
+    });
+    return ok(
+      {
+        dryRun: false,
+        fetched: fetched.length,
+        toAdd: fresh.length,
+        added: ids.length,
+        skippedExisting: fetched.length - fresh.length,
+        preview,
+      },
+      { placeIds: ids },
+    );
+  },
+  undo: (ctx, data: { placeIds: string[] }) => {
+    for (const id of data.placeIds) {
+      try {
+        ctx.db.delete(places).where(eq(places.id, id)).run();
+      } catch {
+        // referenced by visits/feedback: keep history, remove from the pool instead
+        ctx.db
+          .update(places)
+          .set({ removedAt: ctx.now, removedReason: "undo import" })
+          .where(eq(places.id, id))
+          .run();
+      }
+    }
+  },
+});
+
+export const getPlaceTool = defineTool({
+  name: "get_place",
+  description: "Shows one place: attributes, ratings, visit history and cooldown state.",
+  input: z.object({ place_id: placeIdField }),
+  effect: "read",
+  handler: (ctx, { place_id }) => {
+    const team = getTeam(ctx);
+    const place = requirePlace(ctx, place_id, { includeRemoved: true });
+    return ok({
+      ...placeView(place, team),
+      ...placeDetail(ctx.db, team, place, ctx.actor.memberId, ctx.now),
+    });
+  },
+});
+
+const PATCH_FIELDS = [
+  "name",
+  "genre",
+  "price_min",
+  "price_max",
+  "distance_m",
+  "address",
+  "hours",
+  "note",
+] as const;
+const COLUMN = {
+  name: "name",
+  genre: "genre",
+  price_min: "priceMin",
+  price_max: "priceMax",
+  distance_m: "distanceM",
+  address: "address",
+  hours: "hours",
+  note: "note",
+} as const;
+
+export const updatePlaceTool = defineTool({
+  name: "update_place",
+  description:
+    "Edits place attributes entered by people (manual values). Use null to clear a value. " +
+    "Price feedback such as 'it was expensive' belongs in submit_feedback, not here.",
+  input: z.object({
+    place_id: placeIdField,
+    name: z.string().min(1).max(100).optional(),
+    genre: genreField.optional(),
+    price_min: price.nullable().optional(),
+    price_max: price.nullable().optional(),
+    distance_m: z.number().int().min(0).max(50_000).nullable().optional(),
+    address: z.string().max(200).nullable().optional(),
+    hours: z.string().max(100).nullable().optional(),
+    note: z.string().max(500).nullable().optional(),
+  }),
+  effect: "write",
+  handler: (ctx, input) => {
+    const team = getTeam(ctx);
+    const place = requirePlace(ctx, input.place_id);
+    const set: Record<string, unknown> = {};
+    const previous: Record<string, unknown> = {};
+    const changed: string[] = [];
+    for (const field of PATCH_FIELDS) {
+      if (input[field] !== undefined) {
+        const col = COLUMN[field];
+        set[col] = input[field];
+        previous[col] = place[col];
+        changed.push(field);
+      }
+    }
+    if (Object.keys(set).length === 0) throw new ToolError("invalid_input", "바꿀 항목이 없어요.");
+    const row = ctx.db
+      .update(places)
+      .set({ ...set, updatedAt: ctx.now })
+      .where(eq(places.id, place.id))
+      .returning()
+      .get();
+    return ok({ place: placeView(row, team), changed }, { placeId: place.id, previous });
+  },
+  undo: (ctx, data: { placeId: string; previous: Record<string, unknown> }) => {
+    ctx.db
+      .update(places)
+      .set({ ...data.previous, updatedAt: ctx.now })
+      .where(eq(places.id, data.placeId))
+      .run();
+  },
+});
+
+export const removePlaceTool = defineTool({
+  name: "remove_place",
+  description:
+    "Removes a place from the pool indefinitely (closed, moved, wrong entry). History is kept and it can be restored. " +
+    "For 'not for a while' use ban_place instead. Needs confirmation.",
+  input: z.object({ place_id: placeIdField, reason: z.string().max(200).optional() }),
+  effect: "destructive",
+  summarize: (input, ctx) => {
+    const place = requirePlace(ctx, input.place_id);
+    return `'${place.name}'을(를) 풀에서 제거해요${input.reason ? ` (사유: ${input.reason})` : ""}. 기록은 남고 복원할 수 있어요.`;
+  },
+  handler: (ctx, input) => {
+    const place = requirePlace(ctx, input.place_id);
+    ctx.db
+      .update(places)
+      .set({ removedAt: ctx.now, removedReason: input.reason ?? null })
+      .where(eq(places.id, place.id))
+      .run();
+    return ok({ removed: place.id, name: place.name }, { placeId: place.id });
+  },
+  undo: (ctx, data: { placeId: string }) => {
+    ctx.db
+      .update(places)
+      .set({ removedAt: null, removedReason: null })
+      .where(eq(places.id, data.placeId))
+      .run();
+  },
+});
+
+export const restorePlaceTool = defineTool({
+  name: "restore_place",
+  description: "Restores a place removed with remove_place.",
+  input: z.object({ place_id: placeIdField }),
+  effect: "write",
+  handler: (ctx, { place_id }) => {
+    const place = requirePlace(ctx, place_id, { includeRemoved: true });
+    if (!place.removedAt) throw new ToolError("conflict", `제거된 지점이 아니에요: ${place.name}`);
+    ctx.db
+      .update(places)
+      .set({ removedAt: null, removedReason: null })
+      .where(and(eq(places.id, place.id)))
+      .run();
+    return ok(
+      { restored: place.id, name: place.name },
+      { placeId: place.id, removedAt: place.removedAt.getTime(), reason: place.removedReason },
+    );
+  },
+  undo: (ctx, data: { placeId: string; removedAt: number; reason: string | null }) => {
+    ctx.db
+      .update(places)
+      .set({ removedAt: new Date(data.removedAt), removedReason: data.reason })
+      .where(and(eq(places.id, data.placeId), isNull(places.removedAt)))
+      .run();
+  },
+});

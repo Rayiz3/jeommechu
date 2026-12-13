@@ -1,0 +1,50 @@
+{
+  "name": "jmc",
+  "version": "0.1.0",
+  "description": "JMC: self-hosted lunch (and dinner) recommender for teams",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "jmc": "./dist/cli.mjs"
+  },
+  "files": [
+    "dist",
+    "drizzle"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "packageManager": "pnpm@10.34.10",
+  "scripts": {
+    "build": "tsdown",
+    "dev": "tsx src/adapters/cli/main.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "db:generate": "drizzle-kit generate"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "better-sqlite3",
+      "esbuild"
+    ]
+  },
+  "dependencies": {
+    "better-sqlite3": "^13.2.0",
+    "commander": "^15.1.0",
+    "drizzle-orm": "^0.45.4",
+    "es-hangul": "^2.4.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.11",
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^24.19.5",
+    "drizzle-kit": "^0.31.11",
+    "tsdown": "^0.23.10",
+    "tsx": "^4.23.16",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}
