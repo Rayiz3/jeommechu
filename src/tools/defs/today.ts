@@ -84,7 +84,9 @@ function todayView(
   date: string,
   session: DailySession | null,
 ): TodayView {
-  const names = new Map(teamMembers(ctx.db, team.id).map((m) => [m.id, m.name]));
+  const names = new Map(
+    teamMembers(ctx.db, team.id, { includeInactive: true }).map((m) => [m.id, m.name]),
+  );
   const ids = [
     ...(session?.candidates.map((c) => c.placeId) ?? []),
     ...(session?.confirmedPlaceId ? [session.confirmedPlaceId] : []),

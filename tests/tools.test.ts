@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { actorOf, addMember, createTeam } from "../src/services/admin";
+import { actorOf, createTeam } from "../src/services/admin";
+import { insertMember } from "../src/services/members";
 import { matchScore } from "../src/services/search";
 import { type DB, openDb } from "../src/store/db";
 import { createRegistry, type ToolContext, ToolError } from "../src/tools";
@@ -33,8 +34,8 @@ async function addPlace(name: string, genre: string, distance = 200) {
 beforeEach(() => {
   db = openDb(":memory:");
   const team = createTeam(db, "lunch");
-  const a = addMember(db, team.id, "alice", "admin");
-  const b = addMember(db, team.id, "bob");
+  const a = insertMember(db, team.id, { name: "alice", role: "admin" });
+  const b = insertMember(db, team.id, { name: "bob" });
   alice = { db, actor: actorOf(a), now: NOON, source: "cli" };
   bob = { db, actor: actorOf(b), now: NOON, source: "slack" };
 });

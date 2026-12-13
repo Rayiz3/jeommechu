@@ -6,6 +6,12 @@ import {
   submitFeedbackTool,
 } from "./defs/feedback";
 import {
+  addMemberTool,
+  listMembersTool,
+  removeMemberTool,
+  setMemberRoleTool,
+} from "./defs/members";
+import {
   addPlaceTool,
   getPlaceTool,
   importPlacesTool,
@@ -62,6 +68,11 @@ export function createRegistry(): ToolRegistry {
     unbanPlaceTool,
     // settings
     updateSettingsTool,
+    // members (admin)
+    listMembersTool,
+    addMemberTool,
+    setMemberRoleTool,
+    removeMemberTool,
   ]);
 }
 

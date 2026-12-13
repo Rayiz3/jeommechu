@@ -1,6 +1,6 @@
 # JMC 설계 문서
 
-> 상태: 초안 (마지막 갱신 2026-12-13: 1차 구현 반영. CLI 명령 정리, `search_map`·`open_today` 도구 추가, 14장 구현 현황)
+> 상태: 초안 (마지막 갱신 2026-12-13: Slack 팀원 등록(5.4절)과 팀원 관리 도구(7.2절) 결정·구현, `team create/list` 구현)
 > 이름: **JMC** (점심 메뉴 추천 / 저녁 메뉴 추천의 중의적 표현) · CLI `jmc`
 
 점심 메뉴를 추천하는 셀프호스팅 오픈소스 도구. 팀 단위로 Slack 알림과 피드백을 주고받고, Claude나 Codex 같은 에이전트에서 MCP로도 쓸 수 있다.
@@ -62,7 +62,7 @@
 | 엔티티             | 주요 필드                                                                                                     |
 | ------------------ | ------------------------------------------------------------------------------------------------------------- |
 | `team`             | 이름, Slack 채널, 위치(lat/lng), 설정                                                                         |
-| `member`           | 팀, Slack user ID, 역할(admin/member), 개인 설정                                                              |
+| `member`           | 팀, Slack user ID(팀 안에서 유일), 역할(admin/member), 개인 설정, `deactivated_at`(팀에서 빠짐)                |
 | `place`            | 이름, 장르, 위치, 거리, 가격대(manual/estimated), 영업시간, 대기(estimated), 지도 출처 ID, 메모, `removed_at` |
 | `daily_session`    | 팀, 날짜, 제시된 후보(노출 이력), 확정 지점, 확정한 멤버, 상태                                                |
 | `visit`            | 팀, 지점, 날짜, 근거(점심 확정/피드백/정정), 출처                                                             |
@@ -235,6 +235,20 @@ $$P(i) \propto e^{s_i / T} \cdot C_r(i) \cdot C_g(i)$$
 
 ---
 
+### 5.4 팀원 등록
+
+Slack 채널 하나가 팀 하나다. 관리자가 미리 명단을 만들지 않아도 된다.
+
+1. **채널 연결**: 앱을 설치하고 채널을 팀에 연결한 사람이 admin이 된다. 채널은 한 팀에만 연결된다.
+2. **자동 등록**: 채널에서 처음 반응한 사람(버튼, 멘션, 답장)을 그 순간 member로 등록한다. Slack user ID와 표시 이름을 저장하므로 표시 이름이 바뀌어도 같은 사람이다.
+3. **기존 멤버와 연결**: CLI나 MCP에서 이름으로만 만든 멤버 중 표시 이름이 같은 사람(공백·대소문자 무시)이 있으면, 등록 전에 본인에게만 보이는 메시지로 묻는다.
+   - "네, 같은 사람이에요" → 그 멤버에 Slack 계정을 연결한다. 기록이 이어진다.
+   - "아니요" → 새 멤버로 등록한다. 이름이 겹치면 `지수 (2)`처럼 붙인다.
+   - 답을 받은 뒤 원래 하려던 동작(버튼 등)을 이어서 실행한다.
+4. **관리자 추가**: "@지수 팀원으로 추가해줘"처럼 멘션하면 `add_member(name, slack_user_id)`로 바로 등록하거나, 같은 이름의 미연결 멤버에 연결한다. Slack 어댑터는 LLM에 넘기기 전에 멘션을 `<@U…|표시 이름>`으로 풀어 둔다.
+5. **채널을 나가면** 삭제하지 않고 비활성으로 둔다. 기록은 남고 오늘의 참여자와 팀 합산에서 빠진다. 다시 반응하면 자동으로 돌아온다.
+6. **MCP와 함께 쓰는 사람**: Slack `/jmc token`으로 받은 토큰은 그 멤버에 묶이므로 따로 등록하지 않는다.
+
 ## 6. 자연어 처리 (Slack 내장 LLM)
 
 ### 6.1 원칙: LLM은 번역만, 연산은 코드가
@@ -354,6 +368,17 @@ defineTool({
 | `restore_place(place_id)`                     | write        | 제거 취소                                  |
 | `ban_place(place_id, days)` / `unban_place`   | write        | 기간 한정 숨김                             |
 
+**팀원 관리 (admin)**
+
+MCP에서 "지수 팀원으로 추가해줘"처럼 자연어로 쓸 수 있게 도구로 둔다. 팀 생성과 토큰 발급은 CLI에만 둔다. Slack 자동 등록은 도구가 아니라 어댑터가 처리한다(5.4절).
+
+| 도구                                      | 효과         | 설명                                                                                  |
+| ----------------------------------------- | ------------ | ------------------------------------------------------------------------------------- |
+| `list_members(include_inactive?)`         | read         | 멤버 이름, 역할, Slack 연결 여부                                                      |
+| `add_member(name, role?, slack_user_id?)` | write        | 멤버 추가. Slack ID가 있으면 같은 이름의 미연결 멤버에 연결. 빠진 멤버는 다시 활성화  |
+| `set_member_role(member, role)`           | write (확인) | 역할 변경. 마지막 관리자는 내릴 수 없음                                               |
+| `remove_member(member)`                   | destructive  | 기록이 없으면 삭제, 있으면 비활성. 자기 자신과 마지막 관리자는 뺄 수 없음             |
+
 **설정과 기타**
 
 | 도구                            | 효과                   | 설명                                            |
@@ -419,6 +444,8 @@ get_stats({
 
 - **개인 토큰** (기본): Slack `/jmc token` 또는 `jmc token issue`로 발급하고 MCP 설정에 넣는다.
 - **OAuth**: claude.ai나 ChatGPT 커넥터에 원격 MCP로 붙일 때의 정석. 구현량이 늘어 선택 기능으로 둔다.
+- MCP로만 쓰는 팀원은 관리자가 `add_member`로 추가하고 `jmc token issue --user <이름>`으로 토큰을 만들어 준다. 토큰이 그 멤버에 묶인다.
+- Slack 계정과 멤버의 연결은 5.4절.
 
 ### 8.4 연결 방식
 
@@ -466,14 +493,14 @@ jmc backup [file] | jmc restore <file>
 jmc config get|set <key> [value]
 ```
 
-**팀, 멤버, 토큰 (CLI 전용, admin)**
+**팀, 멤버, 토큰 (admin. 멤버 명령은 7.2절 팀원 관리 도구와 같다. 팀과 토큰은 CLI 전용)**
 
 ```bash
-jmc team create <name> --channel "#lunch"
-jmc team list | jmc team show [name]
-jmc member list
-jmc member add <user> [--role admin|member]
-jmc member remove <user>
+jmc team create <name> --admin <이름> [--timezone <tz>]   # 기본 팀은 바꾸지 않음
+jmc team list
+jmc member list [--all]
+jmc member add <user> [--role admin|member] [--slack <userId>]
+jmc member remove <user>                                  # 기록이 있으면 비활성
 jmc member role <user> admin|member
 jmc token issue [--user <u>] [--expires 90d]
 jmc token list | jmc token revoke <id>
@@ -739,6 +766,8 @@ JMC의 LLM 작업은 범위가 좁다(짧은 한국어 메시지, 맥락별 도�
 | 2026-12-13 | 팀원 피드백 공개 범위 | 요약만 (응답 수, 평균, 태그 개수)                                                                         | 7.2절, 8.2절 |
 | 2026-12-13 | 프로젝트 이름         | JMC (점심/저녁 메뉴 추천)                                                                                 | 문서 상단    |
 | 2026-12-13 | 원격 MCP 인증         | 개인 토큰 먼저, OAuth는 이후                                                                              | 8.3절        |
+| 2026-12-13 | 팀원 관리             | 멤버 추가·역할·삭제를 레지스트리 도구로 두어 MCP에서 자연어로 쓴다. 팀 생성·토큰은 CLI 전용                | 7.2절, 9.2절 |
+| 2026-12-13 | Slack 팀원 등록       | 채널=팀. 처음 반응하면 자동 등록, 설치자는 admin, 같은 이름 미연결 멤버는 본인 확인 후 연결, 멘션으로 관리자 추가, 채널을 나가면 비활성 | 5.4절        |
 
 ### 13.2 데이터로 정할 항목
 
@@ -762,7 +791,8 @@ JMC의 LLM 작업은 범위가 좁다(짧은 한국어 메시지, 맥락별 도�
 | core 추천 엔진 (필터, 점수, 쿨타임, softmax, 탐험 크레딧, 다양성, 팀 합산) | 완료, 단위 테스트 | `src/core` |
 | 저장소 (SQLite + Drizzle, 마이그레이션) | 완료 | `src/store`, `drizzle/` |
 | 도구 레지스트리 (검증, 권한, 2단계 확인, 이벤트 로그, undo) | 완료, 통합 테스트 | `src/tools` |
-| 도구 26개 (7.2절 전체 + `search_map`, `open_today`) | 완료 | `src/tools/defs` |
+| 도구 30개 (7.2절 전체 + `search_map`, `open_today`) | 완료 | `src/tools/defs` |
+| 팀원 관리 도구, Slack 신원 서비스 (자동 등록, 연결, 비활성, 채널 연결) | 완료, 통합 테스트. Slack 어댑터에서 호출할 준비만 됨 | `src/tools/defs/members.ts`, `src/services/members.ts` |
 | 카카오 지도 (주변 일괄 수집, 키워드 검색, 주소 변환) | 작성, **실제 API 미검증** (키 필요) | `src/providers/map` |
 | CLI (9장 대부분) | 완료 | `src/adapters/cli` |
 
@@ -772,7 +802,7 @@ JMC의 LLM 작업은 범위가 좁다(짧은 한국어 메시지, 맥락별 도�
 - MCP 어댑터 (`jmc mcp`, 원격 MCP), 개인 토큰 (`jmc token`), 원격 모드 (`--server`)
 - LLM 파싱 (12장), `jmc llm eval`
 - 시뮬레이터 (`jmc simulate`)
-- `jmc config`, `migrate`(열 때 자동 적용됨), `backup/restore`, `team create/list`, `place purge/export/load`, `notify test`
+- `jmc config`, `migrate`(열 때 자동 적용됨), `backup/restore`, `team show`, `place purge/export/load`, `notify test`
 - 영업시간 필터 (`hours`는 자유 텍스트로만 저장)
 - 개인 방문(팀과 따로 간 곳)의 개인 쿨타임 반영
 - CLI 옵션 설명 일부가 도구 스키마의 영어 설명을 그대로 씀
@@ -784,4 +814,6 @@ JMC의 LLM 작업은 범위가 좁다(짧은 한국어 메시지, 맥락별 도�
 - 평점 근거("평점 4.0")는 실제 평가가 있는 지점에만 표시한다.
 - 팀 온도는 온도를 설정한 참여자들의 평균, 없으면 팀 `algo.temperature`.
 - 밴 `until`은 그날을 포함하지 않는 종료일이다 (`ban add --days 3`이면 3일 동안).
+- 멤버의 "기록"은 피드백, 방문, 밴, 확정, 이벤트 로그 중 하나라도 있는 경우다. 기록이 있는 멤버는 삭제하지 않고 비활성으로 둔다.
+- 비활성 멤버도 CLI의 `--as`로는 실행할 수 있다(로컬 관리용).
 - 확정 없이 피드백이 먼저 오면 그 지점을 방문으로 기록하고, 이미 방문이 있으면 바꾸지 않는다 (정정은 `report_visit`).

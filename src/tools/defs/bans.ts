@@ -2,8 +2,8 @@ import { and, eq, gt, isNull, or } from "drizzle-orm";
 import { z } from "zod";
 import { addDays } from "../../core";
 import { newId } from "../../domain/ids";
+import { teamMembers } from "../../services/members";
 import { placesByIds } from "../../services/places";
-import { teamMembers } from "../../services/recommendation";
 import { type Ban, bans } from "../../store/schema";
 import { getTeam, placeIdField, placeView, requirePlace, today } from "../helpers";
 import { defineTool, ok, ToolError } from "../types";
@@ -90,7 +90,9 @@ export const listBansTool = defineTool({
       ctx.db,
       rows.map((r) => r.placeId),
     );
-    const names = new Map(teamMembers(ctx.db, team.id).map((m) => [m.id, m.name]));
+    const names = new Map(
+      teamMembers(ctx.db, team.id, { includeInactive: true }).map((m) => [m.id, m.name]),
+    );
     return ok(
       rows
         .sort((a, b) => a.until.localeCompare(b.until))

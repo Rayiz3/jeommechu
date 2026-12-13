@@ -8,15 +8,13 @@ import { keyValueToPatch, parseSettingValue } from "../../domain/settings";
 import { KakaoMapProvider } from "../../providers/map/kakao";
 import {
   actorOf,
-  addMember,
   createTeam,
   findMember,
   findTeam,
-  removeMember,
-  setMemberRole,
+  listTeams,
   setTeamLocation,
 } from "../../services/admin";
-import { teamMembers } from "../../services/recommendation";
+import { insertMember, teamMembers } from "../../services/members";
 import { type DB, openDb } from "../../store/db";
 import { events, places, type Team } from "../../store/schema";
 import { createRegistry, type ToolContext, ToolError } from "../../tools";
@@ -212,7 +210,11 @@ program
     const createdTeam = !team;
     team ??= createTeam(db, g.team, { timezone: opts.timezone });
     let member = findMember(db, team.id, opts.user);
-    if (!member) member = addMember(db, team.id, opts.user, createdTeam ? "admin" : "member");
+    if (!member)
+      member = insertMember(db, team.id, {
+        name: opts.user,
+        role: createdTeam ? "admin" : "member",
+      });
     saveConfig({ dbPath, team: team.name, user: member.name }, configPath(g.config));
     console.log(`✅ 준비됐어요: 팀 '${team.name}', 멤버 '${member.name}' (${member.role})`);
     console.log(`   DB: ${dbPath}`);
@@ -297,58 +299,84 @@ location
     );
   });
 
-const member = program.command("member").description("팀 멤버 (관리자)");
-const requireAdmin = (rt: Runtime) => {
-  if (rt.ctx.actor.role !== "admin") throw new CliError("관리자만 할 수 있어요.");
-};
-member
+const team = program.command("team").description("팀 (이 PC의 DB 기준)");
+team
   .command("list")
-  .description("멤버 목록")
+  .description("팀 목록")
   .action((_o: unknown, command: Command) => {
-    const rt = runtime(command);
+    const g = globals(command);
+    const cfg = loadConfig(configPath(g.config));
+    if (!cfg)
+      throw new CliError(
+        "아직 설정이 없어요. 먼저 `jmc init --team <팀> --user <이름>`을 실행하세요.",
+      );
+    const db = openDb(cfg.dbPath);
     console.log(
       table(
-        teamMembers(rt.db, rt.team.id).map((m) => [m.name, m.role, m.id]),
-        ["이름", "역할", "ID"],
+        listTeams(db).map((t) => [
+          t.name === cfg.team ? `${t.name} *` : t.name,
+          String(teamMembers(db, t.id).length),
+          t.slackChannel ?? "-",
+          t.address ?? (t.lat === null ? "-" : `${t.lat}, ${t.lng}`),
+        ]),
+        ["팀", "멤버", "Slack 채널", "위치"],
       ),
     );
   });
+team
+  .command("create <name>")
+  .description("팀을 만들고 첫 관리자를 등록 (기본 팀은 바꾸지 않음)")
+  .requiredOption("--admin <name>", "첫 관리자 이름")
+  .option("--timezone <tz>", "팀 시간대", "Asia/Seoul")
+  .action((name: string, opts: { admin: string; timezone: string }, command: Command) => {
+    const g = globals(command);
+    const cfg = loadConfig(configPath(g.config));
+    if (!cfg)
+      throw new CliError(
+        "아직 설정이 없어요. 먼저 `jmc init --team <팀> --user <이름>`을 실행하세요.",
+      );
+    const db = openDb(cfg.dbPath);
+    if (findTeam(db, name)) throw new CliError(`이미 있는 팀이에요: ${name}`);
+    const created = db.transaction(() => {
+      const t = createTeam(db, name, { timezone: opts.timezone });
+      insertMember(db, t.id, { name: opts.admin, role: "admin" });
+      return t;
+    });
+    console.log(`✅ 팀 '${created.name}'을(를) 만들었어요. 관리자: ${opts.admin}`);
+    console.log(`   이 팀으로 실행: jmc --team ${created.name} --as ${opts.admin} <명령>`);
+  });
+
+const member = program.command("member").description("팀 멤버");
+member
+  .command("list")
+  .description("멤버 목록")
+  .option("--all", "팀에서 빠진 멤버도 표시")
+  .action(async (opts: { all?: boolean }, command: Command) => {
+    await execute(runtime(command), "list_members", { include_inactive: opts.all ?? false });
+  });
 member
   .command("add <name>")
-  .description("멤버 추가")
+  .description("멤버 추가 (관리자). 같은 이름의 빠진 멤버는 다시 활성화")
   .addOption(new Option("--role <role>", "역할").choices(["admin", "member"]).default("member"))
-  .action((name: string, opts: { role: "admin" | "member" }, command: Command) => {
-    const rt = runtime(command);
-    requireAdmin(rt);
-    const m = addMember(rt.db, rt.team.id, name, opts.role);
-    console.log(`👤 추가했어요: ${m.name} (${m.role})`);
+  .option("--slack <userId>", "Slack user ID (예: U012ABCDEF). 같은 이름의 멤버가 있으면 연결")
+  .action(async (name: string, opts: { role: string; slack?: string }, command: Command) => {
+    await execute(runtime(command), "add_member", {
+      name,
+      role: opts.role,
+      ...(opts.slack ? { slack_user_id: opts.slack } : {}),
+    });
   });
 member
   .command("role <name> <role>")
-  .description("역할 변경 (admin|member)")
-  .action((name: string, role: string, _o: unknown, command: Command) => {
-    const rt = runtime(command);
-    requireAdmin(rt);
-    if (role !== "admin" && role !== "member") throw new CliError("역할은 admin 또는 member예요.");
-    const m = findMember(rt.db, rt.team.id, name);
-    if (!m) throw new CliError(`멤버가 없어요: ${name}`);
-    setMemberRole(rt.db, m.id, role);
-    console.log(`👤 ${name}: ${role}`);
+  .description("역할 변경 (관리자, admin|member)")
+  .action(async (name: string, role: string, _o: unknown, command: Command) => {
+    await execute(runtime(command), "set_member_role", { member: name, role });
   });
 member
   .command("remove <name>")
-  .description("멤버 삭제 (기록이 없는 멤버만)")
-  .action((name: string, _o: unknown, command: Command) => {
-    const rt = runtime(command);
-    requireAdmin(rt);
-    const m = findMember(rt.db, rt.team.id, name);
-    if (!m) throw new CliError(`멤버가 없어요: ${name}`);
-    try {
-      removeMember(rt.db, m.id);
-    } catch {
-      throw new CliError("피드백이나 기록이 있는 멤버는 삭제할 수 없어요.");
-    }
-    console.log(`👤 삭제했어요: ${name}`);
+  .description("멤버 빼기 (관리자). 기록이 있으면 비활성으로 남김")
+  .action(async (name: string, _o: unknown, command: Command) => {
+    await execute(runtime(command), "remove_member", { member: name });
   });
 
 // ── places ────────────────────────────────────────────────────────────────────
@@ -501,7 +529,9 @@ program
   .option("--limit <n>", "개수", Number, 20)
   .action((opts: { limit: number }, command: Command) => {
     const rt = runtime(command);
-    const names = new Map(teamMembers(rt.db, rt.team.id).map((m) => [m.id, m.name]));
+    const names = new Map(
+      teamMembers(rt.db, rt.team.id, { includeInactive: true }).map((m) => [m.id, m.name]),
+    );
     const rows = rt.db
       .select()
       .from(events)

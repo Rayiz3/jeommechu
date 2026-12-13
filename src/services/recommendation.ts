@@ -19,21 +19,19 @@ import {
   dailySessions,
   feedback,
   type Member,
-  members,
   places,
   type Team,
   teams,
   visits,
 } from "../store/schema";
+import { teamMembers } from "./members";
 import { activePlaces, aspectSignals, toCorePlace } from "./places";
+
+export { teamMembers };
 
 const HISTORY_DAYS = 365;
 
-export function teamMembers(db: DB, teamId: string): Member[] {
-  return db.select().from(members).where(eq(members.teamId, teamId)).all();
-}
-
-/** Team members minus those who skipped today. */
+/** Active team members minus those who skipped today. */
 export function participants(db: DB, team: Team, session: DailySession | null): Member[] {
   const skipped = new Set(session?.skippedMemberIds ?? []);
   return teamMembers(db, team.id).filter((m) => !skipped.has(m.id));

@@ -159,6 +159,27 @@ const FORMATTERS: Record<string, (r: Any) => string> = {
   remove_place: (r) => `🗑️ 풀에서 제거했어요: ${r.name}`,
   restore_place: (r) => `♻️ 복원했어요: ${r.name}`,
   get_today: today,
+  list_members: (r) =>
+    table(
+      r.map((m: Any) => [
+        m.name,
+        m.role,
+        m.slackLinked ? "연결" : "-",
+        m.active ? "" : "빠짐",
+        m.id,
+      ]),
+      ["이름", "역할", "Slack", "상태", "ID"],
+    ),
+  add_member: (r) =>
+    `👤 ${r.member.name}: ${{ created: "추가했어요", linked: "Slack 계정을 연결했어요", reactivated: "다시 팀원으로 돌아왔어요" }[r.action as string]} (${r.member.role})`,
+  set_member_role: (r) =>
+    r.changed
+      ? `👤 ${r.member.name}: ${r.member.role}`
+      : `👤 ${r.member.name}은(는) 이미 ${r.member.role}예요`,
+  remove_member: (r) =>
+    r.action === "deleted"
+      ? `👤 삭제했어요: ${r.member.name}`
+      : `👤 ${r.member.name}을(를) 팀에서 뺐어요 (기록이 있어서 비활성으로 남겼어요)`,
   open_today: (r) => (r.picks ? `🍚 오늘의 JMC\n${picks(r.picks)}` : today(r.today)),
   recommend: (r) => picks(r.picks),
   reroll_today: (r) => `🔄 다시 뽑았어요\n${picks(r.picks)}`,

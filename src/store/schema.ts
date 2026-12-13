@@ -6,22 +6,26 @@ const createdAt = () =>
     .notNull()
     .$defaultFn(() => new Date());
 
-export const teams = sqliteTable("teams", {
-  id: text("id").primaryKey(),
-  name: text("name").notNull().unique(),
-  slackChannel: text("slack_channel"),
-  lat: real("lat"),
-  lng: real("lng"),
-  address: text("address"),
-  timezone: text("timezone").notNull().default("Asia/Seoul"),
-  /** Raw stored settings; resolved with defaults by `resolveTeamSettings`. */
-  settings: text("settings", { mode: "json" })
-    .$type<Record<string, unknown>>()
-    .notNull()
-    .$defaultFn(() => ({})),
-  exploreCredit: real("explore_credit").notNull().default(0),
-  createdAt: createdAt(),
-});
+export const teams = sqliteTable(
+  "teams",
+  {
+    id: text("id").primaryKey(),
+    name: text("name").notNull().unique(),
+    slackChannel: text("slack_channel"),
+    lat: real("lat"),
+    lng: real("lng"),
+    address: text("address"),
+    timezone: text("timezone").notNull().default("Asia/Seoul"),
+    /** Raw stored settings; resolved with defaults by `resolveTeamSettings`. */
+    settings: text("settings", { mode: "json" })
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .$defaultFn(() => ({})),
+    exploreCredit: real("explore_credit").notNull().default(0),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("teams_slack_channel").on(t.slackChannel)],
+);
 
 export const members = sqliteTable(
   "members",
@@ -39,9 +43,14 @@ export const members = sqliteTable(
       .$type<Record<string, unknown>>()
       .notNull()
       .$defaultFn(() => ({})),
+    /** Set when the member left (e.g. the Slack channel). Kept for history, excluded from lunch. */
+    deactivatedAt: integer("deactivated_at", { mode: "timestamp_ms" }),
     createdAt: createdAt(),
   },
-  (t) => [uniqueIndex("members_team_name").on(t.teamId, t.name)],
+  (t) => [
+    uniqueIndex("members_team_name").on(t.teamId, t.name),
+    uniqueIndex("members_team_slack").on(t.teamId, t.slackUserId),
+  ],
 );
 
 export const places = sqliteTable(

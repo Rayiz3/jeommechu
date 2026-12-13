@@ -44,6 +44,7 @@ node dist/cli.mjs feedback 국밥 --rating 4 --tag salty
 | `jmc explain <지점>` | 추천 확률과 점수 요소 |
 | `jmc place add/list/show/edit/remove/import` | 지점 관리 |
 | `jmc ban add <지점> --days 14` | 기간 한정 숨김 |
+| `jmc member add/list/role/remove`, `jmc team create/list` | 팀원과 팀 관리 |
 | `jmc stats`, `jmc history` | 통계와 기록 |
 | `jmc undo` | 직전 변경 되돌리기 |
 | `jmc tools --json` | 도구 목록과 입력 스키마 (Slack·MCP와 공유) |
