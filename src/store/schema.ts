@@ -94,6 +94,11 @@ export interface SessionCandidate {
   probability: number;
 }
 
+export interface SlackCardLine {
+  placeId: string;
+  text: string;
+}
+
 export const dailySessions = sqliteTable(
   "daily_sessions",
   {
@@ -114,6 +119,9 @@ export const dailySessions = sqliteTable(
       .notNull()
       .$defaultFn(() => []),
     slackTs: text("slack_ts"),
+    /** Candidate lines (with reasons) as shown on the Slack card, so the card can be redrawn. */
+    slackCard: text("slack_card", { mode: "json" }).$type<SlackCardLine[]>(),
+    feedbackSentAt: integer("feedback_sent_at", { mode: "timestamp_ms" }),
     createdAt: createdAt(),
   },
   (t) => [uniqueIndex("daily_sessions_team_date").on(t.teamId, t.date)],
@@ -214,7 +222,31 @@ export const confirmTokens = sqliteTable("confirm_tokens", {
   expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
 });
 
+/** Personal API tokens for MCP (DESIGN.md 8.3). Only the SHA-256 hash is stored. */
+export const apiTokens = sqliteTable(
+  "api_tokens",
+  {
+    id: text("id").primaryKey(),
+    teamId: text("team_id")
+      .notNull()
+      .references(() => teams.id),
+    memberId: text("member_id")
+      .notNull()
+      .references(() => members.id),
+    label: text("label"),
+    hash: text("hash").notNull().unique(),
+    /** First characters of the token, to tell tokens apart in lists. */
+    prefix: text("prefix").notNull(),
+    createdAt: createdAt(),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }),
+    lastUsedAt: integer("last_used_at", { mode: "timestamp_ms" }),
+    revokedAt: integer("revoked_at", { mode: "timestamp_ms" }),
+  },
+  (t) => [index("api_tokens_member").on(t.memberId)],
+);
+
 export type Team = typeof teams.$inferSelect;
+export type ApiToken = typeof apiTokens.$inferSelect;
 export type Member = typeof members.$inferSelect;
 export type Place = typeof places.$inferSelect;
 export type DailySession = typeof dailySessions.$inferSelect;

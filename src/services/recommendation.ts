@@ -20,6 +20,7 @@ import {
   feedback,
   type Member,
   places,
+  type SlackCardLine,
   type Team,
   teams,
   visits,
@@ -192,4 +193,34 @@ export function rerollToday(
     .returning()
     .get();
   return { session: updated, result };
+}
+
+// ── Slack card state (written by the Slack adapter) ──────────────────────────
+
+export function saveSlackCard(
+  db: DB,
+  sessionId: string,
+  card: { ts?: string; lines: SlackCardLine[] },
+): void {
+  db.update(dailySessions)
+    .set({ ...(card.ts ? { slackTs: card.ts } : {}), slackCard: card.lines })
+    .where(eq(dailySessions.id, sessionId))
+    .run();
+}
+
+export function markFeedbackSent(db: DB, sessionId: string, now: Date): void {
+  db.update(dailySessions)
+    .set({ feedbackSentAt: now })
+    .where(eq(dailySessions.id, sessionId))
+    .run();
+}
+
+export function sessionBySlackTs(db: DB, teamId: string, ts: string): DailySession | null {
+  return (
+    db
+      .select()
+      .from(dailySessions)
+      .where(and(eq(dailySessions.teamId, teamId), eq(dailySessions.slackTs, ts)))
+      .get() ?? null
+  );
 }

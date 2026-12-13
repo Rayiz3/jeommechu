@@ -1,0 +1,296 @@
+import { MockLanguageModelV4 } from "ai/test";
+import { beforeEach, describe, expect, it } from "vitest";
+import type { Block } from "../src/adapters/slack/blocks";
+import { type SlackPort, SlackService } from "../src/adapters/slack/service";
+import { aiSdkBackend, type Llm } from "../src/llm";
+import { actorOf, createTeam, findTeam } from "../src/services/admin";
+import { insertMember, memberBySlackId, teamMembers } from "../src/services/members";
+import { getSession } from "../src/services/recommendation";
+import { verifyToken } from "../src/services/tokens";
+import { type DB, openDb } from "../src/store/db";
+import { feedback, type Team } from "../src/store/schema";
+import { createRegistry } from "../src/tools";
+
+const NOON = new Date("2026-12-14T03:00:00Z"); // Monday 12:00 KST
+const C = "C_LUNCH";
+
+type Msg = { channel: string; text: string; blocks?: Block[]; thread_ts?: string; ts?: string };
+
+class FakeSlack implements SlackPort {
+  seq = 100;
+  posts: Msg[] = [];
+  updates: Msg[] = [];
+  ephemerals: (Msg & { user: string })[] = [];
+  constructor(private names: Record<string, string>) {}
+  async post(m: Msg) {
+    const ts = String(++this.seq);
+    this.posts.push({ ...m, ts });
+    return { channel: m.channel, ts };
+  }
+  async update(m: Msg & { ts: string }) {
+    this.updates.push(m);
+  }
+  async ephemeral(m: Msg & { user: string }) {
+    this.ephemerals.push(m);
+  }
+  async openDm(user: string) {
+    return `D_${user}`;
+  }
+  async displayName(user: string) {
+    return this.names[user] ?? user;
+  }
+  lastEphemeral() {
+    return this.ephemerals.at(-1)!;
+  }
+  /** Button values in a message's blocks, by action_id prefix. */
+  static buttons(blocks: Block[] | undefined, prefix: string): string[] {
+    const out: string[] = [];
+    const walk = (b: any) => {
+      if (Array.isArray(b)) return b.forEach(walk);
+      if (b && typeof b === "object") {
+        if (typeof b.action_id === "string" && b.action_id.startsWith(prefix) && b.value)
+          out.push(b.value);
+        Object.values(b).forEach(walk);
+      }
+    };
+    walk(blocks);
+    return out;
+  }
+}
+
+const registry = createRegistry();
+let db: DB;
+let team: Team;
+let slack: FakeSlack;
+let svc: SlackService;
+const ids: Record<string, string> = {};
+
+function service(llm: Llm | null = null) {
+  return new SlackService({ db, registry, slack, llm, now: () => NOON, log: () => {} });
+}
+
+beforeEach(async () => {
+  db = openDb(":memory:");
+  team = createTeam(db, "lunch");
+  const admin = insertMember(db, team.id, { name: "민수", role: "admin" });
+  insertMember(db, team.id, { name: "철수" });
+  const ctx = { db, actor: actorOf(admin), now: NOON, source: "cli" as const };
+  for (const [name, genre, d] of [
+    ["할매국밥", "korean", 150],
+    ["라라마라탕", "chinese", 300],
+    ["김밥천국", "snack", 100],
+    ["파스타공방", "western", 500],
+  ] as const) {
+    const r = await registry.invoke("add_place", { name, genre, distance_m: d }, ctx);
+    ids[name] = (r as any).result.id;
+  }
+  slack = new FakeSlack({ U_MINSU: "민수", U_JISU: "지수", U_CHUL: "철수", U_X: "외부인" });
+  svc = service();
+});
+
+async function connect() {
+  await svc.onCommand({ channel: C, user: "U_MINSU" }, "connect lunch");
+  const [value] = FakeSlack.buttons(slack.lastEphemeral().blocks, "jmc_link_yes");
+  await svc.onLinkAnswer({ channel: C, user: "U_MINSU" }, value!, true);
+  team = findTeam(db, "lunch")!;
+}
+
+async function postCard() {
+  await svc.postLunchCard(team);
+  return slack.posts.find((p) => p.text.startsWith("🍚"))!;
+}
+
+describe("channel connection", () => {
+  it("lets a name-only admin link their Slack account and connect", async () => {
+    await connect();
+    expect(team.slackChannel).toBe(C);
+    expect(memberBySlackId(db, team.id, "U_MINSU")?.role).toBe("admin");
+    expect(slack.posts.at(-1)!.text).toContain("'lunch' 팀에 연결했어요");
+  });
+
+  it("refuses strangers on an existing team, and makes the creator of a new team admin", async () => {
+    await svc.onCommand({ channel: C, user: "U_X" }, "connect lunch");
+    expect(slack.lastEphemeral().text).toContain("관리자만 연결할 수 있어요");
+    expect(memberBySlackId(db, team.id, "U_X")).toBeNull();
+
+    await svc.onCommand({ channel: "C_NEW", user: "U_X" }, "connect 새팀");
+    const fresh = findTeam(db, "새팀")!;
+    expect(fresh.slackChannel).toBe("C_NEW");
+    expect(memberBySlackId(db, fresh.id, "U_X")?.role).toBe("admin");
+  });
+});
+
+describe("lunch card", () => {
+  beforeEach(connect);
+
+  it("posts once and redraws afterwards", async () => {
+    const card = await postCard();
+    expect(FakeSlack.buttons(card.blocks, "jmc_pick_")).toHaveLength(3);
+    expect(getSession(db, team.id, "2026-12-14")!.slackTs).toBe(card.ts);
+    const posts = slack.posts.length;
+    await svc.postLunchCard(team);
+    expect(slack.posts.length).toBe(posts);
+    expect(slack.updates.at(-1)!.ts).toBe(card.ts);
+  });
+
+  it("registers a new user on their first click and confirms", async () => {
+    const card = await postCard();
+    const [first] = FakeSlack.buttons(card.blocks, "jmc_pick_");
+    await svc.onCardButton({ channel: C, user: "U_JISU" }, "pick", first);
+    expect(memberBySlackId(db, team.id, "U_JISU")?.name).toBe("지수");
+    expect(getSession(db, team.id, "2026-12-14")!.confirmedPlaceId).toBe(first);
+    expect(JSON.stringify(slack.updates.at(-1)!.blocks)).toContain("지수님이");
+  });
+
+  it("understands short thread replies without an LLM", async () => {
+    const card = await postCard();
+    const second = FakeSlack.buttons(card.blocks, "jmc_pick_")[1];
+    const thread = { channel: C, user: "U_JISU", thread_ts: card.ts! };
+    expect(await svc.onThreadReply(thread, "2번")).toBe(true);
+    expect(getSession(db, team.id, "2026-12-14")!.confirmedPlaceId).toBe(second);
+
+    await svc.onThreadReply(thread, "김밥천국 가자");
+    expect(getSession(db, team.id, "2026-12-14")!.confirmedPlaceId).toBe(ids.김밥천국);
+
+    expect(await svc.onThreadReply({ ...thread, thread_ts: "999" }, "2번")).toBe(false);
+  });
+
+  it("rerolls the card in place", async () => {
+    const card = await postCard();
+    const before = getSession(db, team.id, "2026-12-14")!.slackCard!.map((l) => l.placeId);
+    await svc.onCardButton({ channel: C, user: "U_JISU" }, "reroll");
+    const after = getSession(db, team.id, "2026-12-14")!.slackCard!.map((l) => l.placeId);
+    expect(after.some((id) => !before.includes(id))).toBe(true);
+    expect(slack.updates.at(-1)!.ts).toBe(card.ts);
+  });
+
+  it("asks a same-name user to link first, then replays their click", async () => {
+    await postCard();
+    await svc.onCardButton({ channel: C, user: "U_CHUL" }, "skip");
+    expect(getSession(db, team.id, "2026-12-14")!.skippedMemberIds).toEqual([]);
+    const [value] = FakeSlack.buttons(slack.lastEphemeral().blocks, "jmc_link_yes");
+    await svc.onLinkAnswer({ channel: C, user: "U_CHUL" }, value!, true);
+    const chul = memberBySlackId(db, team.id, "U_CHUL")!;
+    expect(chul.name).toBe("철수");
+    expect(getSession(db, team.id, "2026-12-14")!.skippedMemberIds).toEqual([chul.id]);
+  });
+
+  it("deactivates members who leave the channel", async () => {
+    await svc.onCardButton({ channel: C, user: "U_JISU" }, "skip");
+    svc.onMemberLeft(C, "U_JISU");
+    expect(teamMembers(db, team.id).map((m) => m.name)).not.toContain("지수");
+  });
+});
+
+describe("feedback DMs", () => {
+  beforeEach(connect);
+
+  it("sends one DM per linked member, saves the form, and undoes", async () => {
+    const card = await postCard();
+    const [first] = FakeSlack.buttons(card.blocks, "jmc_pick_");
+    await svc.onCardButton({ channel: C, user: "U_JISU" }, "pick", first);
+
+    expect(await svc.sendFeedbackDms(team)).toBe(2); // 민수, 지수 (철수 has no Slack account)
+    expect(getSession(db, team.id, "2026-12-14")!.feedbackSentAt).not.toBeNull();
+    const dm = slack.posts.find((p) => p.channel === "D_U_JISU")!;
+    const [value] = FakeSlack.buttons(dm.blocks, "jmc_fb_submit");
+
+    await svc.onFeedbackSubmit({ channel: "D_U_JISU", ts: dm.ts!, user: "U_JISU" }, value!, {
+      b1: {
+        jmc_fb_rating: { selected_option: { value: "4" } },
+        jmc_fb_tags: { selected_options: [{ value: "salty" }] },
+      },
+    });
+    const rows = db.select().from(feedback).all();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ placeId: first, rating: 4 });
+    expect(rows[0]!.aspects[0]).toMatchObject({ aspect: "taste", polarity: -1 });
+
+    const done = slack.updates.at(-1)!;
+    expect(done.text).toContain("피드백을 저장했어요");
+    const [undo] = FakeSlack.buttons(done.blocks, "jmc_undo");
+    await svc.onUndoButton({ channel: "D_U_JISU", user: "U_JISU" }, undo!);
+    expect(db.select().from(feedback).all()).toHaveLength(0);
+  });
+
+  it("records a place named in a DM and offers the rating form", async () => {
+    await svc.onCardButton({ channel: C, user: "U_JISU" }, "skip"); // registers 지수
+    await svc.onDirectMessage({ channel: "D_U_JISU", user: "U_JISU" }, "김밥천국");
+    const replies = slack.posts.filter((p) => p.channel === "D_U_JISU");
+    expect(replies[0]!.text).toContain("김밥천국");
+    expect(FakeSlack.buttons(replies[1]!.blocks, "jmc_fb_submit")).toHaveLength(1);
+  });
+
+  it("tells unregistered users how to join", async () => {
+    await svc.onDirectMessage({ channel: "D_U_X", user: "U_X" }, "안녕");
+    expect(slack.posts.at(-1)!.text).toContain("아직 팀에 등록되지 않았어요");
+  });
+});
+
+describe("natural language with an LLM", () => {
+  beforeEach(connect);
+
+  const llmCalling = (toolName: string, input: (ids: Record<string, string>) => object): Llm => ({
+    provider: "anthropic",
+    model: "mock",
+    via: "test",
+    twoStage: false,
+    backend: aiSdkBackend(
+      new MockLanguageModelV4({
+        doGenerate: async () =>
+          ({
+            content: [
+              {
+                type: "tool-call",
+                toolCallId: "c1",
+                toolName,
+                input: JSON.stringify(input(ids)),
+              },
+            ],
+            finishReason: { unified: "tool-calls", raw: "tool_use" },
+            usage: {
+              inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
+              outputTokens: { total: 5, text: 5, reasoning: 0 },
+            },
+            warnings: [],
+          }) as any,
+      }),
+    ),
+  });
+
+  it("without an LLM, says which replies it understands", async () => {
+    await svc.onMention({ channel: C, user: "U_JISU" }, "<@UBOT> 요즘 뭐가 맛있어?");
+    expect(slack.posts.at(-1)!.text).toContain("LLM이 설정되지 않아");
+  });
+
+  it("runs a parsed tool call and offers undo", async () => {
+    svc = service(llmCalling("ban_place", (i) => ({ place_id: i.김밥천국, days: 14 })));
+    await svc.onMention({ channel: C, user: "U_JISU" }, "<@UBOT> 김밥천국 2주 동안 빼줘");
+    const reply = slack.posts.at(-1)!;
+    expect(reply.text).toContain("김밥천국");
+    expect(FakeSlack.buttons(reply.blocks, "jmc_undo")).toHaveLength(1);
+  });
+
+  it("asks for confirmation on destructive calls", async () => {
+    svc = service(llmCalling("remove_place", (i) => ({ place_id: i.김밥천국 })));
+    await svc.onMention({ channel: C, user: "U_MINSU" }, "<@UBOT> 김밥천국 폐업했어, 지워줘");
+    const ask = slack.posts.at(-1)!;
+    const [token] = FakeSlack.buttons(ask.blocks, "jmc_confirm");
+    expect(token).toBeTruthy();
+    await svc.onConfirmButton({ channel: C, user: "U_MINSU" }, token!, true);
+    expect(slack.posts.at(-1)!.text).toContain("풀에서 제거했어요");
+  });
+});
+
+describe("/jmc token", () => {
+  beforeEach(connect);
+
+  it("issues a personal token shown only to the caller", async () => {
+    await svc.onCommand({ channel: C, user: "U_JISU" }, "token");
+    const msg = slack.lastEphemeral();
+    expect(msg.user).toBe("U_JISU");
+    const token = /`(jmc_[\w-]+)`/.exec(msg.text)?.[1];
+    expect(token).toBeTruthy();
+    expect(verifyToken(db, token!, NOON)?.member.name).toBe("지수");
+  });
+});

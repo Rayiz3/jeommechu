@@ -1,6 +1,6 @@
 # JMC 설계 문서
 
-> 상태: 초안 (마지막 갱신 2026-12-13: Slack 팀원 등록(5.4절)과 팀원 관리 도구(7.2절) 결정·구현, `team create/list` 구현)
+> 상태: 초안 (마지막 갱신 2026-12-13: 2단계 LLM 파싱, Ollama 네이티브 연동, 키 관리(`jmc config`), 개인 토큰, MCP(stdio·원격) 구현)
 > 이름: **JMC** (점심 메뉴 추천 / 저녁 메뉴 추천의 중의적 표현) · CLI `jmc`
 
 점심 메뉴를 추천하는 셀프호스팅 오픈소스 도구. 팀 단위로 Slack 알림과 피드백을 주고받고, Claude나 Codex 같은 에이전트에서 MCP로도 쓸 수 있다.
@@ -249,6 +249,17 @@ Slack 채널 하나가 팀 하나다. 관리자가 미리 명단을 만들지 �
 5. **채널을 나가면** 삭제하지 않고 비활성으로 둔다. 기록은 남고 오늘의 참여자와 팀 합산에서 빠진다. 다시 반응하면 자동으로 돌아온다.
 6. **MCP와 함께 쓰는 사람**: Slack `/jmc token`으로 받은 토큰은 그 멤버에 묶이므로 따로 등록하지 않는다.
 
+### 5.5 Slack 연결 방식
+
+**봇 모드(Bolt Socket Mode)로 연결한다** (결정 2026-12-13). Incoming Webhook URL은 쓰지 않는다. 웹훅은 채널에 보내기만 할 수 있어서 버튼, 답장, 누가 눌렀는지(Slack user ID)를 받을 수 없기 때문이다.
+
+- 환경변수 두 개: `SLACK_BOT_TOKEN`(`xoxb-…`), `SLACK_APP_TOKEN`(`xapp-…`, `connections:write`). 공개 URL은 필요 없다.
+- 앱은 [docs/slack-app-manifest.yaml](slack-app-manifest.yaml)로 만든다.
+- `/jmc connect <팀 이름>`으로 채널을 팀에 연결한다. 새 팀이면 실행한 사람이 관리자, 기존 팀이면 그 팀 관리자만 연결할 수 있다(이름만 있는 관리자는 본인 확인 후 연결).
+- `/jmc today`(카드 지금 올리기), `/jmc feedback`(피드백 DM 지금 보내기, 관리자), `/jmc help`. 그 밖의 텍스트는 멘션처럼 처리한다.
+- 답장 처리 순서: 짧은 답장 규칙(`2번`, 지점 이름, `다시`, `중식 말고 다시`, `패스`) → LLM(설정된 경우) → 안내. 규칙만으로도 점심 흐름은 동작한다.
+- 피드백 DM은 별점(라디오)과 태그(체크박스, 최대 10개)를 고른 뒤 *보내기*로 한 번에 저장한다. 확정 지점이 없으면 후보 버튼과 "다른 곳"으로 어디 갔는지 먼저 묻는다. DM에 지점 이름만 보내면 방문으로 기록하고 별점 양식을 다시 보낸다.
+
 ## 6. 자연어 처리 (Slack 내장 LLM)
 
 ### 6.1 원칙: LLM은 번역만, 연산은 코드가
@@ -264,7 +275,10 @@ Slack 메시지
 - LLM이 정하는 것은 "어떤 도구, 어떤 지점, 어떤 측면, 긍정/부정"까지다.
 - 측면별 연산은 코드의 **고정 매핑 표**로 처리한다. 결과가 재현 가능하고 모델을 바꿔도 동작이 같다.
 - 한 메시지에 여러 의도가 섞일 수 있으므로 여러 도구 호출을 허용한다.
-- 의도 분류와 내용 추출은 **한 번의 LLM 호출**(tool use)로 처리한다. 작은 로컬 모델을 지원하거나 도구가 많아지면 "라우팅 → 의도별 스키마" 2단계로 나눌 수 있게 LLM 공급자를 플러그인으로 둔다.
+- 의도 분류와 내용 추출은 기본적으로 **한 번의 LLM 호출**(tool use)로 처리한다.
+- **2단계 파싱**(작은 로컬 모델용): ① 라우팅: 맥락에 노출된 도구 이름 중 최대 3개를 고른다. 출력은 도구 이름 enum으로 제한한 JSON이다. 맞는 도구가 없으면 되물을 한 문장을 받는다. ② 추출: 고른 도구마다 그 도구의 입력 스키마 하나만 주고 JSON으로 채운다. 두 단계 모두 스키마로 출력을 강제한다.
+- `llm.two_stage`(`auto|on|off`, 기본 `auto`)로 고른다. `auto`는 Ollama에서만 2단계를 쓴다.
+- 1단계든 2단계든 결과는 도구 호출 목록이고, 검증과 실행은 레지스트리가 한다.
 
 ### 6.2 측면 분류와 연산
 
@@ -443,11 +457,21 @@ get_stats({
 ### 8.3 사용자 식별
 
 - **개인 토큰** (기본): Slack `/jmc token` 또는 `jmc token issue`로 발급하고 MCP 설정에 넣는다.
+  - 형식 `jmc_…`, 발급할 때 한 번만 보여 주고 DB에는 SHA-256 해시만 저장한다. 기본 유효 기간 90일(`--days 0`이면 무기한).
+  - `jmc token list`, `jmc token revoke <ID 또는 앞부분>`. 본인 토큰은 본인이, 팀의 모든 토큰은 관리자가 폐기할 수 있다.
+  - 멤버가 비활성이 되면 그 멤버의 토큰은 바로 쓸 수 없다. 멤버를 삭제하면 토큰도 지운다.
 - **OAuth**: claude.ai나 ChatGPT 커넥터에 원격 MCP로 붙일 때의 정석. 구현량이 늘어 선택 기능으로 둔다.
 - MCP로만 쓰는 팀원은 관리자가 `add_member`로 추가하고 `jmc token issue --user <이름>`으로 토큰을 만들어 준다. 토큰이 그 멤버에 묶인다.
 - Slack 계정과 멤버의 연결은 5.4절.
 
 ### 8.4 연결 방식
+
+구현 (2026-12-13):
+
+- `jmc mcp`: stdio MCP. `--server` 없이 실행하면 이 PC의 DB에 설정의 멤버(`--as`로 변경)로 붙는다. 개인용이나 서버 PC에서 쓴다.
+- `jmc mcp --server <원격 /mcp 주소> --token <토큰>`(또는 `JMC_TOKEN`): stdio 프록시. 별도 HTTP API를 두지 않고 원격 서버의 MCP 엔드포인트로 도구 목록과 호출을 그대로 전달한다.
+- `jmc serve --mcp-http [--port 8787] [--host 127.0.0.1]`: 원격 MCP(Streamable HTTP, `/mcp`). 상태 없는(stateless) 모드로 요청마다 `Authorization: Bearer <토큰>`을 확인하고 그 멤버로 실행한다. `/healthz`는 상태 확인용이다. 기본은 127.0.0.1에만 열고, 외부에 열 때는 HTTPS 프록시 뒤에 둔다.
+- 도구는 레지스트리 전체를 그대로 노출한다. `readOnlyHint`, `destructiveHint`를 붙이고, 결과는 한국어 요약과 JSON을 함께 준다. 2단계 확인이 필요하면 `structuredContent`에 `requires_confirmation`, `token`, `summary`를 담아 돌려준다.
 
 | 방식                                                                     | 클라이언트                               | 노출 범위                                                                              |
 | ------------------------------------------------------------------------ | ---------------------------------------- | -------------------------------------------------------------------------------------- |
@@ -486,11 +510,13 @@ jmc <그룹> <동작> [인자] [옵션]
 ```bash
 jmc init --team <팀> --user <이름> [--db <경로>] [--timezone Asia/Seoul]
 jmc doctor                                 # 키, DB, Slack, 스케줄러 점검
-jmc serve [--slack] [--mcp-http --port 8787]
-jmc mcp [--server <url> --token <t>]       # stdio MCP
+jmc serve [--no-slack] [--no-scheduler] [--mcp-http --port 8787 --host 127.0.0.1]
+          [--llm-provider <p>] [--llm-model <m>] [--two-stage auto|on|off]
+jmc mcp [--server <url> --token <t>]       # stdio MCP (로컬 DB 또는 원격 프록시)
+jmc llm test [메시지] [--context card|dm|mention] [--two-stage on]   # 파싱만, 실행 안 함
+jmc config list | get <key> [--show] | set <key> [value] [--stdin] | unset <key>
 jmc migrate
 jmc backup [file] | jmc restore <file>
-jmc config get|set <key> [value]
 ```
 
 **팀, 멤버, 토큰 (admin. 멤버 명령은 7.2절 팀원 관리 도구와 같다. 팀과 토큰은 CLI 전용)**
@@ -502,8 +528,8 @@ jmc member list [--all]
 jmc member add <user> [--role admin|member] [--slack <userId>]
 jmc member remove <user>                                  # 기록이 있으면 비활성
 jmc member role <user> admin|member
-jmc token issue [--user <u>] [--expires 90d]
-jmc token list | jmc token revoke <id>
+jmc token issue [--user <u>] [--days 90] [--label <메모>]   # 다른 멤버 것은 관리자
+jmc token list [--all] | jmc token revoke <id>
 ```
 
 **위치**
@@ -684,7 +710,7 @@ jeommechu/
 | MCP   | 불필요. 사용자의 Claude/Codex가 해석  |
 | CLI   | 불필요. 명령이 구조화되어 있음        |
 
-키는 `jmc serve`를 돌리는 서버 한 곳에만 있으면 된다. LLM 설정이 없으면 Slack은 버튼만으로 동작한다.
+키는 `jmc serve`를 돌리는 서버 한 곳에만 있으면 된다. LLM 설정이 없으면 Slack은 버튼과 짧은 답장 규칙(5.5절)만으로 동작한다.
 
 ### 12.2 공급자 자동 감지
 
@@ -704,13 +730,33 @@ jeommechu/
 CLI 옵션 > 환경변수 > 프로그램 설정 (OS 키체인 또는 설정 파일)
 ```
 
+구현 (2026-12-13): 저장한 값도 프로그램 안에서는 환경변수 이름으로 다룬다. 그래서 `jmc config set`으로 저장한 키와 `export`한 키가 똑같이 동작하고, 같은 키가 둘 다 있으면 환경변수가 이긴다. `serve`와 `llm test`의 `--llm-provider`, `--llm-model`, `--two-stage`가 그 위에 온다.
+
+| 키                  | 환경변수                | 비밀 |
+| ------------------- | ----------------------- | ---- |
+| `llm.provider`      | `JMC_LLM_PROVIDER`      |      |
+| `llm.model`         | `JMC_LLM_MODEL`         |      |
+| `llm.two_stage`     | `JMC_LLM_TWO_STAGE`     |      |
+| `anthropic.api_key` | `ANTHROPIC_API_KEY`     | ✓    |
+| `openai.api_key`    | `OPENAI_API_KEY`        | ✓    |
+| `ollama.host`       | `OLLAMA_HOST`           |      |
+| `ollama.num_ctx`    | `JMC_OLLAMA_NUM_CTX`    |      |
+| `ollama.keep_alive` | `JMC_OLLAMA_KEEP_ALIVE` |      |
+| `kakao.api_key`     | `KAKAO_REST_API_KEY`    | ✓    |
+| `slack.bot_token`   | `SLACK_BOT_TOKEN`       | ✓    |
+| `slack.app_token`   | `SLACK_APP_TOKEN`       | ✓    |
+
 ```bash
-jmc init                          # 공급자 선택, 키 입력, 연결 테스트
-jmc config set llm.provider anthropic
+jmc config set anthropic.api_key  # 값을 비우면 입력을 숨겨서 물어봄
 jmc config set llm.model claude-haiku-5-5
-jmc config set llm.api_key        # 입력값을 표시하지 않는 프롬프트
-jmc config unset llm.api_key
+jmc config list                   # 값(비밀은 가림)과 출처
+jmc config unset anthropic.api_key
 ```
+
+- 비밀 값은 OS 키체인(`@napi-rs/keyring`, 서비스 이름 `jmc`)에 저장한다. `JMC_HOME`을 바꾸면 서비스 이름에 해시를 붙여 기본 항목과 섞이지 않게 한다.
+- 키체인을 쓸 수 없거나 `JMC_SECRET_STORE=file`이면 `$JMC_HOME/secrets.json`(권한 600)에 저장한다. 비밀이 아닌 값은 `config.json`의 `settings`에 둔다.
+- 명령줄 인자로 비밀 값을 주면 셸 기록에 남는다고 경고한다. `--stdin`도 지원한다.
+- 대화형 `jmc init`의 LLM 설정 단계는 아직 없다.
 
 - 키는 OS 키체인(Windows 자격 증명 관리자, macOS 키체인, Linux Secret Service)에 저장하는 것을 기본으로 한다.
 - 키체인을 쓸 수 없는 서버나 Docker 환경에서는 권한을 제한한 설정 파일이나 `.env`에 저장한다.
@@ -720,7 +766,8 @@ jmc config unset llm.api_key
 
 - 파싱용 기본 모델은 Claude Haiku 5.5(`claude-haiku-5-5`). 구조화 추출에는 작은 모델로 충분하고 호출 빈도가 낮아 비용이 작다.
 - `llm.provider`, `llm.model`로 OpenAI나 로컬 Ollama로 교체할 수 있다.
-- 작은 로컬 모델을 위해 "라우팅 → 의도별 스키마" 2단계 파싱을 옵션으로 둔다 (6.1절).
+- 작은 로컬 모델을 위해 "라우팅 → 의도별 스키마" 2단계 파싱을 둔다 (6.1절). Ollama는 기본으로 켜진다.
+- OpenAI 기본 모델 `gpt-5-mini`와 Ollama 기본 모델 `qwen3:8b`는 실제로 검증하지 않은 값이다. `llm.model`로 바꾼다.
 
 ### 12.5 로컬 모델 (Ollama)
 
@@ -746,6 +793,12 @@ JMC의 LLM 작업은 범위가 좁다(짧은 한국어 메시지, 맥락별 도�
 - **JSON 스키마로 출력을 강제한다**(Ollama `format`). 작은 모델일수록 효과가 크다.
 - 맥락별 도구 노출(6.4절)을 지킨다. 작은 모델일수록 도구 수가 정확도에 크게 영향을 준다.
 
+**구현** (2026-12-13): Ollama는 OpenAI 호환 엔드포인트가 아니라 네이티브 `/api/chat`으로 호출한다. 호환 엔드포인트로는 `num_ctx`를 줄 수 없기 때문이다.
+
+- `options.num_ctx` 기본 8192(`ollama.num_ctx`), `keep_alive` 기본 `5m`(`ollama.keep_alive`), `temperature` 0.
+- 1단계는 Ollama `tools`, 2단계의 두 호출은 `format`에 JSON 스키마를 넣어 출력을 강제한다.
+- 연결할 수 없으면 "Ollama(<주소>)에 연결하지 못했어요"로 알린다. `jmc llm test`로 미리 확인한다.
+
 ### 12.6 파싱 평가 세트
 
 - 실제 Slack 메시지 같은 예시(약 100개)와 기대하는 도구 호출을 정답으로 둔다.
@@ -767,6 +820,7 @@ JMC의 LLM 작업은 범위가 좁다(짧은 한국어 메시지, 맥락별 도�
 | 2026-12-13 | 프로젝트 이름         | JMC (점심/저녁 메뉴 추천)                                                                                 | 문서 상단    |
 | 2026-12-13 | 원격 MCP 인증         | 개인 토큰 먼저, OAuth는 이후                                                                              | 8.3절        |
 | 2026-12-13 | 팀원 관리             | 멤버 추가·역할·삭제를 레지스트리 도구로 두어 MCP에서 자연어로 쓴다. 팀 생성·토큰은 CLI 전용                | 7.2절, 9.2절 |
+| 2026-12-13 | Slack 연결 방식       | 봇 모드(Bolt Socket Mode, 봇 토큰 + 앱 토큰). 웹훅은 버튼·답장을 받을 수 없어 쓰지 않음                    | 5.5절        |
 | 2026-12-13 | Slack 팀원 등록       | 채널=팀. 처음 반응하면 자동 등록, 설치자는 admin, 같은 이름 미연결 멤버는 본인 확인 후 연결, 멘션으로 관리자 추가, 채널을 나가면 비활성 | 5.4절        |
 
 ### 13.2 데이터로 정할 항목
@@ -792,17 +846,27 @@ JMC의 LLM 작업은 범위가 좁다(짧은 한국어 메시지, 맥락별 도�
 | 저장소 (SQLite + Drizzle, 마이그레이션) | 완료 | `src/store`, `drizzle/` |
 | 도구 레지스트리 (검증, 권한, 2단계 확인, 이벤트 로그, undo) | 완료, 통합 테스트 | `src/tools` |
 | 도구 30개 (7.2절 전체 + `search_map`, `open_today`) | 완료 | `src/tools/defs` |
-| 팀원 관리 도구, Slack 신원 서비스 (자동 등록, 연결, 비활성, 채널 연결) | 완료, 통합 테스트. Slack 어댑터에서 호출할 준비만 됨 | `src/tools/defs/members.ts`, `src/services/members.ts` |
+| 팀원 관리 도구, Slack 신원 서비스 (자동 등록, 연결, 비활성, 채널 연결) | 완료, 통합 테스트 | `src/tools/defs/members.ts`, `src/services/members.ts` |
+| Slack 어댑터 (카드, 버튼, 스레드 답장, 멘션, DM, 피드백 DM, `/jmc`, 확인·되돌리기 버튼) | 완료, 가짜 Slack 클라이언트로 통합 테스트. **실제 Slack 워크스페이스에서는 미검증** | `src/adapters/slack` |
+| 스케줄러 (1분 간격, 근무일·한국 공휴일, 늦은 시작 시 피드백 시각 전까지 카드 발송) | 완료, 단위 테스트 | `src/scheduler` |
+| 답장 규칙 파서, LLM 도구 호출 파싱 (Anthropic, OpenAI, Ollama 자동 감지) | 완료. LLM은 가짜 모델로만 테스트, **실제 모델 미검증** | `src/llm` |
+| `jmc serve`, `jmc doctor`의 Slack·LLM 점검 | 완료 | `src/adapters/cli` |
+| 2단계 LLM 파싱, Ollama 네이티브 연동 (`num_ctx`, `keep_alive`, `format`), `jmc llm test` | 완료, 가짜 백엔드로 테스트. **실제 모델 미검증** | `src/llm` |
+| 키 관리 (OS 키체인, `secrets.json` 대체, `jmc config`) | 완료, 단위 테스트. Windows 키체인 동작 확인 | `src/keys.ts` |
+| 개인 토큰 (`jmc token`, Slack `/jmc token`) | 완료, 통합 테스트 | `src/services/tokens.ts` |
+| MCP (stdio 로컬, stdio 원격 프록시, Streamable HTTP + Bearer 토큰) | 완료. 테스트와 빌드한 CLI로 세 방식 모두 확인. **Claude/Codex 클라이언트에서는 미검증** | `src/adapters/mcp` |
 | 카카오 지도 (주변 일괄 수집, 키워드 검색, 주소 변환) | 작성, **실제 API 미검증** (키 필요) | `src/providers/map` |
 | CLI (9장 대부분) | 완료 | `src/adapters/cli` |
 
 ### 14.2 아직 없는 것
 
-- Slack 어댑터, 스케줄러, `jmc serve`
-- MCP 어댑터 (`jmc mcp`, 원격 MCP), 개인 토큰 (`jmc token`), 원격 모드 (`--server`)
-- LLM 파싱 (12장), `jmc llm eval`
+- 피드백 DM 수신 거부 버튼 (지금은 `jmc settings set feedback_dm false`)
+- CLI 전역 원격 모드 (`--server`, `--token`: 일반 명령을 원격 서버로 보내기). MCP만 원격 프록시가 된다
+- OAuth (claude.ai·ChatGPT 커넥터용), 대화형 `jmc init` LLM 설정 단계
+- 팀원별 `pending_feedback` (8.2절). 지금은 DM 발송 여부만 세션에 남긴다
+- `jmc llm eval` (파싱 평가 세트)
 - 시뮬레이터 (`jmc simulate`)
-- `jmc config`, `migrate`(열 때 자동 적용됨), `backup/restore`, `team show`, `place purge/export/load`, `notify test`
+- `migrate`(열 때 자동 적용됨), `backup/restore`, `team show`, `place purge/export/load`, `notify test`
 - 영업시간 필터 (`hours`는 자유 텍스트로만 저장)
 - 개인 방문(팀과 따로 간 곳)의 개인 쿨타임 반영
 - CLI 옵션 설명 일부가 도구 스키마의 영어 설명을 그대로 씀
@@ -816,4 +880,9 @@ JMC의 LLM 작업은 범위가 좁다(짧은 한국어 메시지, 맥락별 도�
 - 밴 `until`은 그날을 포함하지 않는 종료일이다 (`ban add --days 3`이면 3일 동안).
 - 멤버의 "기록"은 피드백, 방문, 밴, 확정, 이벤트 로그 중 하나라도 있는 경우다. 기록이 있는 멤버는 삭제하지 않고 비활성으로 둔다.
 - 비활성 멤버도 CLI의 `--as`로는 실행할 수 있다(로컬 관리용).
+- 스케줄러가 만드는 카드와 DM은 멤버가 아닌 `system` 행위자로 실행한다. 이벤트 로그에 `system`으로 남는다.
+- 점심 카드는 한 번만 올리고 이후에는 같은 메시지를 고친다. 추천할 지점이 없어도 안내 메시지를 올려 같은 날 다시 시도하지 않는다.
+- 피드백 DM은 Slack 계정이 연결된 활성 멤버 중 오늘 패스하지 않고 DM 수신을 끄지 않은 사람에게 하루 한 번 보낸다.
+- 공휴일은 한국 공휴일(`date-holidays`의 public 유형)만 본다. 다른 나라는 아직 설정할 수 없다.
+- Slack 표시 이름은 1시간 캐시한다. 본인 확인을 기다리는 동작은 프로세스 메모리에 10분 보관한다(재시작하면 사라짐).
 - 확정 없이 피드백이 먼저 오면 그 지점을 방문으로 기록하고, 이미 방문이 있으면 바꾸지 않는다 (정정은 `report_visit`).

@@ -31,8 +31,16 @@
     ]
   },
   "dependencies": {
+    "@ai-sdk/anthropic": "^4.0.120",
+    "@ai-sdk/openai": "^4.0.134",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@napi-rs/keyring": "^2.1.2",
+    "@slack/bolt": "^5.2.0",
+    "ai": "^7.1.5",
     "better-sqlite3": "^13.2.0",
     "commander": "^15.1.0",
+    "croner": "^11.1.0",
+    "date-holidays": "^4.0.1",
     "drizzle-orm": "^0.45.4",
     "es-hangul": "^2.4.0",
     "zod": "^4.6.7"

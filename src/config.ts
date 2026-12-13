@@ -7,6 +7,8 @@ const configSchema = z.object({
   dbPath: z.string(),
   team: z.string(),
   user: z.string(),
+  /** Non-secret program settings (`jmc config set`). Secrets live in the keychain (keys.ts). */
+  settings: z.record(z.string(), z.string()).default({}),
 });
 export type Config = z.infer<typeof configSchema>;
 
@@ -23,7 +25,7 @@ export function loadConfig(path = configPath()): Config | null {
   return configSchema.parse(JSON.parse(readFileSync(path, "utf8")));
 }
 
-export function saveConfig(config: Config, path = configPath()): void {
+export function saveConfig(config: z.input<typeof configSchema>, path = configPath()): void {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, `${JSON.stringify(config, null, 2)}\n`, "utf8");
 }

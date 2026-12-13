@@ -1,6 +1,6 @@
-import { aspectLabel } from "../../domain/aspects";
-import { genreLabel } from "../../domain/genres";
-import { EXCLUDE_REASON_TEXT, formatDistance, formatPrice, reasonText } from "../../domain/reasons";
+import { aspectLabel } from "../domain/aspects";
+import { genreLabel } from "../domain/genres";
+import { EXCLUDE_REASON_TEXT, formatDistance, formatPrice, reasonText } from "../domain/reasons";
 
 type Any = any;
 

@@ -5,7 +5,10 @@ import { desc, eq } from "drizzle-orm";
 import { type Config, configPath, jmcHome, loadConfig, saveConfig } from "../../config";
 import { TAGS, tagToAspect } from "../../domain/aspects";
 import { keyValueToPatch, parseSettingValue } from "../../domain/settings";
+import { KEYS, keyDef, mask, Settings } from "../../keys";
+import { buildLlmContext, createLlm, detectLlm, parseWithLlm, toolsFor } from "../../llm";
 import { KakaoMapProvider } from "../../providers/map/kakao";
+import { startScheduler } from "../../scheduler";
 import {
   actorOf,
   createTeam,
@@ -15,10 +18,13 @@ import {
   setTeamLocation,
 } from "../../services/admin";
 import { insertMember, teamMembers } from "../../services/members";
+import { issueToken, listTokens, revokeToken } from "../../services/tokens";
 import { type DB, openDb } from "../../store/db";
 import { events, places, type Team } from "../../store/schema";
 import { createRegistry, type ToolContext, ToolError } from "../../tools";
-import { formatResult, table } from "./format";
+import { formatResult, table } from "../format";
+import { serveStdio, serveStdioProxy, startMcpHttp } from "../mcp/server";
+import { startSlack } from "../slack/app";
 import { addSchemaOptions, collectSchemaOptions } from "./options";
 
 const registry = createRegistry();
@@ -51,6 +57,18 @@ function globals(cmd: Command): {
   return cmd.optsWithGlobals();
 }
 
+function settingsOf(g: { config?: string }): Settings {
+  return new Settings(configPath(g.config));
+}
+
+/** Stored keys < environment < CLI overrides, all under env-variable names. */
+function envOf(
+  g: { config?: string },
+  overrides: Record<string, string | undefined> = {},
+): NodeJS.ProcessEnv {
+  return settingsOf(g).effectiveEnv(overrides);
+}
+
 function runtime(cmd: Command): Runtime {
   const g = globals(cmd);
   const config = loadConfig(configPath(g.config));
@@ -72,9 +90,46 @@ function runtime(cmd: Command): Runtime {
       actor: actorOf(member),
       now: new Date(),
       source: "cli",
-      map: KakaoMapProvider.fromEnv(),
+      map: KakaoMapProvider.fromEnv(envOf(g)),
     },
   };
+}
+
+/** Reads a line without echoing it (for secrets). */
+async function askSecret(question: string): Promise<string> {
+  process.stdout.write(question);
+  const stdin = process.stdin;
+  stdin.setRawMode?.(true);
+  stdin.resume();
+  stdin.setEncoding("utf8");
+  return new Promise((resolve, reject) => {
+    let value = "";
+    const onData = (chunk: string) => {
+      for (const ch of chunk) {
+        if (ch === "\r" || ch === "\n") {
+          stdin.setRawMode?.(false);
+          stdin.pause();
+          stdin.off("data", onData);
+          process.stdout.write("\n");
+          return resolve(value);
+        }
+        if (ch === "\u0003") {
+          stdin.setRawMode?.(false);
+          stdin.off("data", onData);
+          return reject(new CliError("취소했어요."));
+        }
+        if (ch === "\u007f" || ch === "\b") value = value.slice(0, -1);
+        else value += ch;
+      }
+    };
+    stdin.on("data", onData);
+  });
+}
+
+async function readStdin(): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const c of process.stdin) chunks.push(c as Buffer);
+  return Buffer.concat(chunks).toString("utf8");
 }
 
 async function ask(question: string): Promise<string> {
@@ -215,7 +270,7 @@ program
         name: opts.user,
         role: createdTeam ? "admin" : "member",
       });
-    saveConfig({ dbPath, team: team.name, user: member.name }, configPath(g.config));
+    saveConfig({ ...existing, dbPath, team: team.name, user: member.name }, configPath(g.config));
     console.log(`✅ 준비됐어요: 팀 '${team.name}', 멤버 '${member.name}' (${member.role})`);
     console.log(`   DB: ${dbPath}`);
     console.log(`   설정: ${configPath(g.config)}`);
@@ -228,7 +283,7 @@ program
 program
   .command("doctor")
   .description("설정, DB, 외부 연동 상태 점검")
-  .action((_opts: unknown, command: Command) => {
+  .action(async (_opts: unknown, command: Command) => {
     const g = globals(command);
     const ok = (b: boolean) => (b ? "✅" : "⚠️ ");
     console.log(`Node ${process.version}`);
@@ -250,15 +305,382 @@ program
       );
       console.log(`${ok(count > 0)} 지점: ${count}곳`);
     }
+    const st = settingsOf(g);
+    const env = st.effectiveEnv();
+    const src = (key: string) => {
+      const v = st.get(key);
+      return v
+        ? ` (${v.source === "env" ? "환경변수" : v.source === "keychain" ? "키체인" : v.source === "file" ? "secrets.json" : "설정"})`
+        : "";
+    };
+    console.log(`${ok(Boolean(env.KAKAO_REST_API_KEY))} 카카오 지도 API 키${src("kakao.api_key")}`);
+    const slack = Boolean(env.SLACK_BOT_TOKEN && env.SLACK_APP_TOKEN);
     console.log(
-      `${ok(Boolean(process.env.KAKAO_REST_API_KEY))} 카카오 지도 API 키 (KAKAO_REST_API_KEY)`,
+      `${ok(slack)} Slack 봇 토큰${slack ? src("slack.bot_token") : " · `jmc serve`에 필요 (`jmc config set slack.bot_token`)"}`,
     );
-    const llm = process.env.ANTHROPIC_API_KEY
-      ? "Anthropic"
-      : process.env.OPENAI_API_KEY
-        ? "OpenAI"
-        : null;
-    console.log(`${ok(Boolean(llm))} LLM: ${llm ?? "감지 안 됨 (Slack 자연어 파싱에만 필요)"}`);
+    const llm = await detectLlm(env);
+    console.log(
+      `${ok(Boolean(llm))} LLM: ${llm ? `${llm.provider} · ${llm.model}${llm.twoStage ? " · 2단계 파싱" : ""} (${llm.via})` : "감지 안 됨. Slack은 버튼과 짧은 답장만 이해해요"}`,
+    );
+    console.log(
+      `   비밀 값 저장소: ${st.secretStoreKind === "keychain" ? "OS 키체인" : "secrets.json"}`,
+    );
+  });
+
+program
+  .command("serve")
+  .description("Slack 봇(Socket Mode), 원격 MCP(HTTP), 점심·피드백 스케줄러 실행")
+  .option("--no-slack", "Slack 봇을 띄우지 않음")
+  .option("--no-scheduler", "스케줄러 없이 실행")
+  .option("--mcp-http", "원격 MCP(Streamable HTTP) 엔드포인트 /mcp 열기")
+  .option("--port <n>", "MCP HTTP 포트", Number, 8787)
+  .option("--host <addr>", "MCP HTTP 주소 (외부에 열려면 0.0.0.0)", "127.0.0.1")
+  .option("--llm-provider <name>", "LLM 공급자 (anthropic|openai|ollama|none)")
+  .option("--llm-model <name>", "LLM 모델")
+  .option("--two-stage <mode>", "2단계 파싱 (auto|on|off)")
+  .action(
+    async (
+      opts: {
+        slack: boolean;
+        scheduler: boolean;
+        mcpHttp?: boolean;
+        port: number;
+        host: string;
+        llmProvider?: string;
+        llmModel?: string;
+        twoStage?: string;
+      },
+      command: Command,
+    ) => {
+      const g = globals(command);
+      const config = loadConfig(configPath(g.config));
+      if (!config)
+        throw new CliError(
+          "설정이 없어요. 먼저 `jmc init --team <팀> --user <이름>`을 실행하세요.",
+        );
+      const env = envOf(g, {
+        JMC_LLM_PROVIDER: opts.llmProvider,
+        JMC_LLM_MODEL: opts.llmModel,
+        JMC_LLM_TWO_STAGE: opts.twoStage,
+      });
+      const botToken = env.SLACK_BOT_TOKEN;
+      const appToken = env.SLACK_APP_TOKEN;
+      const wantSlack = opts.slack && Boolean(botToken && appToken);
+      if (!wantSlack && !opts.mcpHttp)
+        throw new CliError(
+          opts.slack
+            ? "Slack 토큰이 없어요. `jmc config set slack.bot_token`, `jmc config set slack.app_token`으로 저장하거나 SLACK_BOT_TOKEN, SLACK_APP_TOKEN 환경변수를 두세요. MCP만 열려면 --mcp-http를 붙이세요."
+            : "실행할 것이 없어요. --mcp-http를 붙이거나 Slack을 켜 주세요.",
+        );
+      const db = openDb(config.dbPath);
+      const map = KakaoMapProvider.fromEnv(env);
+      const log = (msg: string) => console.log(`${new Date().toLocaleTimeString("ko-KR")} ${msg}`);
+      const stops: (() => unknown)[] = [];
+
+      if (wantSlack) {
+        const llmConfig = await detectLlm(env);
+        const llm = llmConfig ? createLlm(llmConfig, env) : null;
+        let started: Awaited<ReturnType<typeof startSlack>>;
+        try {
+          started = await startSlack({
+            db,
+            registry,
+            llm,
+            map,
+            botToken: botToken!,
+            appToken: appToken!,
+            log,
+          });
+        } catch (e) {
+          const code = (e as any)?.data?.error ?? (e as Error).message;
+          throw new CliError(
+            `Slack에 연결하지 못했어요 (${code}). 봇 토큰, 앱 토큰과 앱의 Socket Mode 설정을 확인하세요.`,
+          );
+        }
+        stops.push(() => started.app.stop());
+        log(`✅ Slack 연결됨 (Socket Mode) · DB ${config.dbPath}`);
+        log(
+          llm
+            ? `🧠 LLM: ${llm.provider} · ${llm.model}${llm.twoStage ? " · 2단계 파싱" : ""}`
+            : "🧠 LLM 없음: 버튼과 짧은 답장만 처리해요",
+        );
+        if (opts.scheduler) {
+          const cron = startScheduler(db, started.svc, log);
+          stops.push(() => cron.stop());
+          log("⏰ 스케줄러 시작 (1분 간격으로 팀별 점심·피드백 시각 확인)");
+        }
+      }
+      if (opts.mcpHttp) {
+        const http = await startMcpHttp({
+          db,
+          registry,
+          map,
+          port: opts.port,
+          host: opts.host,
+          log,
+        });
+        stops.push(() => new Promise((r) => http.close(r)));
+        log(`🔌 원격 MCP: http://${opts.host}:${opts.port}/mcp (Authorization: Bearer <토큰>)`);
+        if (opts.host !== "127.0.0.1" && opts.host !== "localhost")
+          log("⚠️  외부에 열 때는 HTTPS 프록시(Cloudflare Tunnel 등) 뒤에 두세요.");
+      }
+      const stop = async () => {
+        log("종료하는 중…");
+        for (const s of stops) await s();
+        process.exit(0);
+      };
+      process.on("SIGINT", stop);
+      process.on("SIGTERM", stop);
+    },
+  );
+
+// ── MCP, tokens, LLM, settings ───────────────────────────────────────────────
+
+program
+  .command("mcp")
+  .description("MCP 서버 (stdio). Claude Desktop, Claude Code, Codex 설정에 넣어 씀")
+  .option("--server <url>", "원격 JMC의 MCP 주소 (예: https://jmc.example.com/mcp)")
+  .option("--token <token>", "원격 모드 개인 토큰 (JMC_TOKEN 환경변수로도 가능)")
+  .action(async (opts: { server?: string; token?: string }, command: Command) => {
+    if (opts.server) {
+      const token = opts.token ?? process.env.JMC_TOKEN;
+      if (!token)
+        throw new CliError(
+          "원격 모드에는 --token 또는 JMC_TOKEN이 필요해요. `jmc token issue`로 발급하세요.",
+        );
+      await serveStdioProxy(opts.server, token);
+      return;
+    }
+    const rt = runtime(command);
+    await serveStdio(registry, () => ({ ...rt.ctx, source: "mcp", now: new Date() }));
+  });
+
+const token = program.command("token").description("MCP용 개인 토큰");
+token
+  .command("issue")
+  .description("토큰 발급 (한 번만 표시)")
+  .option("--user <name>", "다른 멤버에게 발급 (관리자)")
+  .option("--days <n>", "유효 기간(일). 0이면 무기한", Number, 90)
+  .option("--label <text>", "메모 (예: 노트북 Claude)")
+  .action((opts: { user?: string; days: number; label?: string }, command: Command) => {
+    const rt = runtime(command);
+    let member = findMember(rt.db, rt.team.id, rt.ctx.actor.name)!;
+    if (opts.user && opts.user !== member.name) {
+      if (rt.ctx.actor.role !== "admin")
+        throw new CliError("다른 멤버의 토큰은 관리자만 발급할 수 있어요.");
+      const target = findMember(rt.db, rt.team.id, opts.user);
+      if (!target) throw new CliError(`멤버가 없어요: ${opts.user}`);
+      member = target;
+    }
+    const { token: t, row } = issueToken(rt.db, member, {
+      label: opts.label,
+      days: opts.days || null,
+    });
+    if (rt.json)
+      return console.log(JSON.stringify({ token: t, id: row.id, expiresAt: row.expiresAt }));
+    console.log(`🔑 ${member.name}의 토큰을 발급했어요. 지금 한 번만 보여요:\n\n  ${t}\n`);
+    console.log(
+      `   만료: ${row.expiresAt ? row.expiresAt.toISOString().slice(0, 10) : "없음"} · ID ${row.id}`,
+    );
+    console.log(
+      "   원격 MCP: Authorization: Bearer <토큰> · 로컬 프록시: jmc mcp --server <주소> --token <토큰>",
+    );
+  });
+token
+  .command("list")
+  .description("토큰 목록 (관리자는 --all로 팀 전체)")
+  .option("--all", "팀 전체")
+  .action((opts: { all?: boolean }, command: Command) => {
+    const rt = runtime(command);
+    if (opts.all && rt.ctx.actor.role !== "admin")
+      throw new CliError("팀 전체 목록은 관리자만 볼 수 있어요.");
+    const names = new Map(
+      teamMembers(rt.db, rt.team.id, { includeInactive: true }).map((m) => [m.id, m.name]),
+    );
+    const rows = listTokens(rt.db, rt.team.id, opts.all ? undefined : rt.ctx.actor.memberId);
+    const day = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : "-");
+    const state = (t: (typeof rows)[number]) =>
+      t.revokedAt ? "폐기" : t.expiresAt && t.expiresAt < new Date() ? "만료" : "사용 중";
+    if (rt.json)
+      return console.log(
+        JSON.stringify(
+          rows.map(({ hash: _h, ...r }) => r),
+          null,
+          2,
+        ),
+      );
+    console.log(
+      table(
+        rows.map((t) => [
+          t.id,
+          t.prefix,
+          names.get(t.memberId) ?? "?",
+          t.label ?? "",
+          day(t.expiresAt),
+          day(t.lastUsedAt),
+          state(t),
+        ]),
+        ["ID", "앞부분", "멤버", "메모", "만료", "마지막 사용", "상태"],
+      ),
+    );
+  });
+token
+  .command("revoke <id>")
+  .description("토큰 폐기 (ID 또는 앞부분)")
+  .action((id: string, _o: unknown, command: Command) => {
+    const rt = runtime(command);
+    const me = findMember(rt.db, rt.team.id, rt.ctx.actor.name)!;
+    try {
+      const row = revokeToken(rt.db, me, id);
+      console.log(`🗑️ 폐기했어요: ${row.id} (${row.prefix}…)`);
+    } catch (e) {
+      throw new CliError((e as Error).message);
+    }
+  });
+
+const llmCmd = program.command("llm").description("LLM 연결 확인");
+llmCmd
+  .command("test [text...]")
+  .description("메시지를 도구 호출로 바꿔 보기 (실행하지 않음)")
+  .option("--context <ctx>", "맥락 (card|dm|mention)", "mention")
+  .option("--llm-provider <name>", "LLM 공급자")
+  .option("--llm-model <name>", "LLM 모델")
+  .option("--two-stage <mode>", "2단계 파싱 (auto|on|off)")
+  .action(
+    async (
+      words: string[],
+      opts: { context: string; llmProvider?: string; llmModel?: string; twoStage?: string },
+      command: Command,
+    ) => {
+      const rt = runtime(command);
+      const g = globals(command);
+      const env = envOf(g, {
+        JMC_LLM_PROVIDER: opts.llmProvider,
+        JMC_LLM_MODEL: opts.llmModel,
+        JMC_LLM_TWO_STAGE: opts.twoStage,
+      });
+      const cfg = await detectLlm(env);
+      if (!cfg)
+        throw new CliError(
+          "LLM이 설정되지 않았어요. `jmc config set anthropic.api_key` 등으로 키를 저장하거나 Ollama를 켜 주세요.",
+        );
+      const llm = createLlm(cfg, env);
+      const text = words.join(" ") || "오늘은 국밥 감";
+      const context = (
+        ["card", "dm", "mention"].includes(opts.context) ? opts.context : "mention"
+      ) as "card" | "dm" | "mention";
+      const llmContext = await buildLlmContext(registry, rt.ctx, rt.team, text);
+      const started = Date.now();
+      const r = await parseWithLlm(llm, {
+        text,
+        context: llmContext,
+        tools: toolsFor(context, registry.schemas()),
+      });
+      const result = {
+        provider: llm.provider,
+        model: llm.model,
+        stages: r.stages,
+        ms: Date.now() - started,
+        calls: r.calls,
+        text: r.text,
+      };
+      if (rt.json) return console.log(JSON.stringify(result, null, 2));
+      console.log(`🧠 ${llm.provider} · ${llm.model} · ${r.stages}단계 · ${result.ms}ms`);
+      console.log(`💬 ${text}`);
+      if (r.calls.length === 0) console.log(`(도구 호출 없음) ${r.text}`);
+      for (const c of r.calls) console.log(`→ ${c.name} ${JSON.stringify(c.input)}`);
+    },
+  );
+
+const configCmd = program
+  .command("config")
+  .description("프로그램 설정과 키 (비밀 값은 OS 키체인에 저장)");
+configCmd
+  .command("list")
+  .description("설정 키와 현재 값의 출처")
+  .action((_o: unknown, command: Command) => {
+    const g = globals(command);
+    const st = settingsOf(g);
+    console.log(
+      table(
+        KEYS.map((k) => {
+          const v = st.get(k.key);
+          return [
+            k.key,
+            v ? (k.secret ? mask(v.value) : v.value) : "-",
+            v?.source ?? "",
+            k.env,
+            k.description,
+          ];
+        }),
+        ["키", "값", "출처", "환경변수", "설명"],
+      ),
+    );
+    console.log(
+      `비밀 값 저장소: ${st.secretStoreKind === "keychain" ? "OS 키체인" : "파일 (secrets.json, 권한 600)"}`,
+    );
+  });
+configCmd
+  .command("get <key>")
+  .description("값 보기 (비밀 값은 가려서)")
+  .option("--show", "비밀 값도 그대로 보기")
+  .action((key: string, opts: { show?: boolean }, command: Command) => {
+    const st = settingsOf(globals(command));
+    let v: ReturnType<Settings["get"]>;
+    try {
+      v = st.get(key);
+    } catch (e) {
+      throw new CliError((e as Error).message);
+    }
+    if (!v) return console.log("(없음)");
+    console.log(`${keyDef(key).secret && !opts.show ? mask(v.value) : v.value}  (${v.source})`);
+  });
+configCmd
+  .command("set <key> [value]")
+  .description("값 저장. 비밀 값은 value를 비우면 입력을 숨겨서 물어봄")
+  .option("--stdin", "값을 표준 입력에서 읽기")
+  .action(
+    async (key: string, value: string | undefined, opts: { stdin?: boolean }, command: Command) => {
+      const st = settingsOf(globals(command));
+      let def: ReturnType<typeof keyDef>;
+      try {
+        def = keyDef(key);
+      } catch (e) {
+        throw new CliError((e as Error).message);
+      }
+      let v = value;
+      if (opts.stdin) v = (await readStdin()).trim();
+      if (v === undefined) {
+        if (!interactive()) throw new CliError("값을 주거나 --stdin을 쓰세요.");
+        v = def.secret ? await askSecret(`${key}: `) : await ask(`${key}: `);
+      }
+      if (!v) throw new CliError("빈 값은 저장하지 않아요. 지우려면 `jmc config unset`.");
+      if (def.secret && value !== undefined)
+        console.error("⚠️  비밀 값을 명령줄에 쓰면 셸 기록에 남아요. 다음부터는 값을 비워 두세요.");
+      let where: string;
+      try {
+        where = st.set(key, v);
+      } catch (e) {
+        throw new CliError((e as Error).message);
+      }
+      console.log(
+        `✅ ${key} 저장 (${where === "keychain" ? "OS 키체인" : where === "file" ? "secrets.json" : "config.json"})`,
+      );
+      if (process.env[def.env])
+        console.log(`   참고: 환경변수 ${def.env}가 있어서 그 값이 우선해요.`);
+    },
+  );
+configCmd
+  .command("unset <key>")
+  .description("저장한 값 지우기 (환경변수는 건드리지 않음)")
+  .action((key: string, _o: unknown, command: Command) => {
+    const st = settingsOf(globals(command));
+    try {
+      st.unset(key);
+    } catch (e) {
+      throw new CliError((e as Error).message);
+    }
+    console.log(`🗑️ ${key} 지웠어요`);
   });
 
 const location = program.command("location").description("팀 위치");

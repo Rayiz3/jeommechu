@@ -9,6 +9,7 @@ import {
   setMemberActive,
   teamMembers,
 } from "../../services/members";
+import { deleteMemberTokens } from "../../services/tokens";
 import { type Member, members } from "../../store/schema";
 import { getTeam } from "../helpers";
 import { defineTool, ok, type ToolContext, ToolError } from "../types";
@@ -140,7 +141,10 @@ export const addMemberTool = defineTool({
   undo: (ctx, data: MemberUndo) => {
     if (data.kind === "created") {
       if (hasRecords(ctx.db, data.id)) setMemberActive(ctx.db, data.id, false, ctx.now);
-      else ctx.db.delete(members).where(eq(members.id, data.id)).run();
+      else {
+        deleteMemberTokens(ctx.db, data.id);
+        ctx.db.delete(members).where(eq(members.id, data.id)).run();
+      }
       return;
     }
     ctx.db
@@ -200,6 +204,7 @@ export const removeMemberTool = defineTool({
       setMemberActive(ctx.db, m.id, false, ctx.now);
       return ok({ member: memberView(m), action: "deactivated" }, restoreFields(m));
     }
+    deleteMemberTokens(ctx.db, m.id);
     ctx.db.delete(members).where(eq(members.id, m.id)).run();
     return ok({ member: memberView(m), action: "deleted" }, { kind: "deleted", row: m });
   },
