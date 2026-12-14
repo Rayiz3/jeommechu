@@ -112,6 +112,34 @@ describe("first-run setup", () => {
     expect(settings.get("slack.app_token")).toBeNull();
     expect(settings.get("server.public_url")?.value).toBe("https://jmc.example.com");
     expect(lines.join("\n")).toContain("https여야");
+    expect(lines.join("\n")).toContain("https://api.slack.com/apps?new_app=1&manifest_json=");
+  });
+
+  it("offers to open the Slack create-app link in a browser", async () => {
+    const opened: string[] = [];
+    const prompt = scripted([
+      [/어떻게 쓸까요/, "server"],
+      [/팀 이름/, "점심팀"],
+      [/내 이름/, "민수"],
+      [/시간대/, ""],
+      [/LLM/, "none"],
+      [/카카오/, ""],
+      [/팀 위치 주소/, ""],
+      [/Slack 봇을 연결/, true],
+      [/브라우저에서/, true],
+      [/봇 토큰/, ""],
+      [/앱 토큰/, ""],
+      [/외부 접속 주소/, ""],
+    ]);
+    await runSetup({
+      ...deps(prompt),
+      openUrl: (u) => {
+        opened.push(u);
+        return true;
+      },
+    });
+    expect(opened).toHaveLength(1);
+    expect(opened[0]).toMatch(/^https:\/\/api\.slack\.com\/apps\?new_app=1&manifest_json=/);
   });
 
   it("sets up a solo PC without Slack questions", async () => {

@@ -1,6 +1,6 @@
 # JMC 설계 문서
 
-> 상태: 초안 (마지막 갱신 2026-12-14: 기술 스택을 구현에 맞춤(express 유지, `@clack/prompts`·pino 도입, 11.1), 8.4·12.3·14.1의 낡은 서술 정리. 2026-12-13: 따로 먹은 곳 답장 처리와 맥락별 도구 목록(5.1, 6.4), 개인별 쿨타임과 불참 보고(4.8), 시뮬레이터(4.10), 대화형 첫 설정(9.1), 백업·복원과 지점 내보내기·불러오기·영구 삭제(9.2), CLI 원격 모드(9.1), 'Slack으로 로그인'과 OAuth 앱 허용 목록(8.3), 범위 제외 3건, 신원 확인과 신뢰 경계(8.3) 명시, Slack 알림 시각과 후기 답장 처리(5.1, 5.2, 10), 팀원별 피드백 요청(8.2), OAuth 커넥터(8.3), Docker 배포, 원격 프록시 재연결, 운영 형태(11.4) 명시, 2단계 LLM 파싱, Ollama 네이티브 연동, 키 관리(`jmc config`), 개인 토큰, MCP(stdio·원격) 구현)
+> 상태: 초안 (마지막 갱신 2026-12-14: Slack 앱 만들기 링크(5.5), Docker 없이 터미널 실행과 `--env` 옵션(9.1, 11.4), Slack 매니페스트에 `channels:read`·`groups:read` 추가(5.5), 카카오 API 단계별 확인 스크립트(14.1), 기술 스택을 구현에 맞춤(express 유지, `@clack/prompts`·pino 도입, 11.1), 8.4·12.3·14.1의 낡은 서술 정리. 2026-12-13: 따로 먹은 곳 답장 처리와 맥락별 도구 목록(5.1, 6.4), 개인별 쿨타임과 불참 보고(4.8), 시뮬레이터(4.10), 대화형 첫 설정(9.1), 백업·복원과 지점 내보내기·불러오기·영구 삭제(9.2), CLI 원격 모드(9.1), 'Slack으로 로그인'과 OAuth 앱 허용 목록(8.3), 범위 제외 3건, 신원 확인과 신뢰 경계(8.3) 명시, Slack 알림 시각과 후기 답장 처리(5.1, 5.2, 10), 팀원별 피드백 요청(8.2), OAuth 커넥터(8.3), Docker 배포, 원격 프록시 재연결, 운영 형태(11.4) 명시, 2단계 LLM 파싱, Ollama 네이티브 연동, 키 관리(`jmc config`), 개인 토큰, MCP(stdio·원격) 구현)
 > 이름: **JMC** (점심 메뉴 추천 / 저녁 메뉴 추천의 중의적 표현) · CLI `jmc`
 
 점심 메뉴를 추천하는 셀프호스팅 오픈소스 도구. 팀 단위로 Slack 알림과 피드백을 주고받고, Claude나 Codex 같은 에이전트에서 MCP로도 쓸 수 있다.
@@ -277,7 +277,7 @@ Slack 채널 하나가 팀 하나다. 관리자가 미리 명단을 만들지 �
 **봇 모드(Bolt Socket Mode)로 연결한다** (결정 2026-12-13). Incoming Webhook URL은 쓰지 않는다. 웹훅은 채널에 보내기만 할 수 있어서 버튼, 답장, 누가 눌렀는지(Slack user ID)를 받을 수 없기 때문이다.
 
 - 환경변수 두 개: `SLACK_BOT_TOKEN`(`xoxb-…`), `SLACK_APP_TOKEN`(`xapp-…`, `connections:write`). 공개 URL은 필요 없다.
-- 앱은 [docs/slack-app-manifest.yaml](slack-app-manifest.yaml)로 만든다.
+- 앱은 [docs/slack-app-manifest.yaml](slack-app-manifest.yaml)로 만든다. 설정 부담을 줄이려고 매니페스트를 채운 앱 만들기 링크(`https://api.slack.com/apps?new_app=1&manifest_json=<URL 인코딩한 JSON>`)를 README 버튼, `jmc slack app-link [--open]`, `jmc init`의 서버 설정 단계(링크 안내 → 브라우저 열기 → 토큰 입력)에 둔다(결정 2026-12-14). 셀프호스팅은 그대로이고, 팀마다 앱을 만드는 절차만 줄인다. 링크용 매니페스트는 `src/adapters/slack/manifest.ts`에 있고, 테스트가 YAML 파일과 같은지 확인한다. 봇 범위는 `app_mentions:read`, `channels:read`, `groups:read`, `channels:history`, `groups:history`, `im:history`, `im:write`, `chat:write`, `commands`, `users:read`다. `channels:read`·`groups:read`는 팀원이 채널을 나간 것을 감지하는 `member_left_channel` 이벤트에 필요하다(없으면 매니페스트 등록이 거부된다).
 - `/jmc connect <팀 이름>`으로 채널을 팀에 연결한다. 새 팀이면 실행한 사람이 관리자, 기존 팀이면 그 팀 관리자만 연결할 수 있다(이름만 있는 관리자는 본인 확인 후 연결).
 - `/jmc time`(알림 시각 보기·바꾸기), `/jmc today`(카드 지금 올리기), `/jmc feedback`(후기 질문 지금 보내기, 관리자, 하루 한 번), `/jmc token`(개인 토큰), `/jmc login`(커넥터 로그인 코드), `/jmc help`. 그 밖의 텍스트는 멘션처럼 처리한다.
 - 답장 처리 순서: 짧은 답장 규칙(`2번`, 지점 이름, `다시`, `중식 말고 다시`, `패스`) → LLM(설정된 경우) → 안내. 규칙만으로도 점심 흐름은 동작한다.
@@ -554,7 +554,10 @@ jmc <그룹> <동작> [인자] [옵션]
   --config <path> 설정 파일 (기본: $JMC_HOME/config.json, JMC_HOME 기본값 ~/.jmc)
   --server <url>  원격 서버로 실행 (remote.server, JMC_SERVER)
   --token <t>     원격 서버용 개인 토큰 (remote.token, JMC_TOKEN)
+  --env <file>    환경변수 파일 읽기 (KEY=값. 이미 있는 환경변수가 우선)
 ```
+
+- `--env`는 Docker 없이 서버를 돌릴 때 Docker용 `.env`를 그대로 쓰기 위한 옵션이다(11.4). 이름을 `--env-file`로 하지 않은 이유: Node는 스크립트 뒤의 인자까지 훑어 `--env-file`을 직접 처리하고, 파일이 없으면 프로세스를 끝내 버린다. 파일은 Node 내장 `process.loadEnvFile`로 읽으며, 모든 하위 명령보다 먼저(`preAction`) 적용한다.
 
 - **대화형 첫 설정** (결정 2026-12-13): Codex나 Claude Code처럼, 설정이 없는 PC에서 `jmc`만 치거나 `jmc init`을 옵션 없이 실행하면 어떻게 쓸지부터 묻는다.
   1. **팀 서버에 연결**: 서버 주소와 개인 토큰(Slack `/jmc token`)을 받아 연결을 확인하고 `remote.server`, `remote.token`에 저장한다(원격 모드). DB는 만들지 않는다.
@@ -603,6 +606,7 @@ jmc member role <user> admin|member
 jmc token issue [--user <u>] [--days 90] [--label <메모>]   # 다른 멤버 것은 관리자
 jmc token login-code [--user <u>]                         # 커넥터 연결 화면용 일회용 코드
 jmc token list [--all] | jmc token revoke <id>
+jmc slack app-link [--open]                              # 설정이 채워진 Slack 앱 만들기 링크 (5.5)
 ```
 
 **위치**
@@ -789,7 +793,10 @@ jeommechu/
 
 - **Docker**: `Dockerfile`(node:24-slim 2단계 빌드, `JMC_HOME=/data`, `JMC_SECRET_STORE=file`, 사용자 `node`)과 `compose.yaml`(`restart: unless-stopped`, 볼륨 `jmc-data:/data`, 포트 `127.0.0.1:8787`, `/healthz` 헬스체크, 호스트 Ollama용 `host.docker.internal`). 키는 `.env`(선택)나 `docker compose run --rm jmc config set <키>`로 넣는다.
 - 기본 명령은 `serve --mcp-http --host 0.0.0.0`이다. Slack 토큰이 있으면 Slack과 스케줄러도 함께 뜬다. 설정이 없으면 컨테이너가 오류로 종료되므로 먼저 `docker compose run --rm jmc init`을 실행한다.
-- Docker 없이 돌릴 때는 README의 systemd 예시를 쓴다(미검증). Windows는 Docker Desktop을 로그인 시 시작하게 두는 방식을 권한다.
+- **Docker 없이 (터미널)** (결정 2026-12-14): Docker Desktop을 설치하기 어려운 팀을 위해 터미널 실행도 정식 선택지로 둔다. `node dist/cli.mjs serve --mcp-http`를 그대로 실행하고, 키는 `config set`(OS 키체인)이나 `--env .env`로 준다. 항상 켜 두는 방법은 README에 OS별로 둔다.
+  - Windows: 작업 스케줄러에 node를 직접 등록한다. 트리거는 둘이다. 로그온 트리거로 바로 띄우고, 5분마다 반복하는 시간 트리거에 `MultipleInstances IgnoreNew`를 두어 실행 중이면 무시하고 꺼져 있으면 다시 띄운다. 관리자 권한이 필요 없다. 이 PC(Windows 11)에서 등록, 시간 트리거 시작, 중복 방지, 강제 종료 뒤 재시작(1분 간격으로 시험해 60초 뒤), 중지를 확인했다. 실제 로그오프·로그온은 시험하지 않았다.
+  - 확인 중 알게 된 것: 작업 스케줄러의 "실패 시 다시 시작"은 프로세스가 끝난 경우에는 동작하지 않았다. 로그온 트리거에 붙인 반복은 실제 로그온이 일어나야 시작되므로, 반복은 따로 둔 시간 트리거에 붙인다. PowerShell로 감싸면 `Stop-ScheduledTask`가 node를 남기고 로그도 버퍼에 갇혀서, 감싸지 않고 node를 직접 실행한다(콘솔 창이 하나 보인다). 로그온 없이 돌리는 S4U 방식은 관리자 권한이 필요하다.
+  - macOS(launchd `KeepAlive`), Linux(systemd `Restart=always`)는 예시만 두었다(미검증).
 - **원격 프록시 복원력**: 프록시는 시작할 때 서버에 붙지 않고 첫 요청 때 연결한다. 실패하면 연결을 버리고 한 번 다시 시도한다. 서버가 꺼져 있으면 도구 목록은 로컬 레지스트리 목록으로 대신하고, 호출은 "JMC 서버에 연결할 수 없어요" 오류 결과를 돌려준다. 토큰이 거부되면 새로 발급하라고 안내한다. 서버가 다시 켜지면 클라이언트를 재시작하지 않고 이어서 쓴다.
 
 ---
@@ -816,7 +823,7 @@ jeommechu/
 4. 모두 없으면 LLM 없이 동작
 
 - API 키가 필요하다. Claude Pro/Max, ChatGPT Plus 같은 구독은 API 키를 제공하지 않는다.
-- Docker로 실행하면 호스트 환경변수가 전달되지 않는다. `compose.yaml`의 `environment`나 `.env`로 넘긴다.
+- Docker로 실행하면 호스트 환경변수가 전달되지 않는다. `compose.yaml`의 `environment`나 `.env`로 넘긴다. Docker 없이 같은 `.env`를 쓰려면 `jmc --env .env serve`.
 
 ### 12.3 설정 우선순위와 저장
 
@@ -933,6 +940,8 @@ JMC의 LLM 작업은 범위가 좁다(짧은 한국어 메시지, 맥락별 도�
 | 2026-12-13 | 후기 답장             | 후기 질문에 대한 DM 답장을 그 점심의 피드백으로 저장(메모 + 평점·태그 추출). 질문은 하루 한 번, 독촉 없음 | 5.2절        |
 | 2026-12-13 | 팀원별 피드백 요청    | pending을 저장하지 않고 계산(최근 3일, 점심이 있던 날 − 평가·거절·패스). 거절만 저장. 채널과 무관하게 닫힘 | 8.2절        |
 | 2026-12-13 | OAuth 커넥터          | JMC가 인가 서버(SDK 라우터, 동적 등록, PKCE). 로그인은 Slack `/jmc login` 일회용 코드나 개인 토큰. 연결은 `api_tokens`의 oauth 행 | 8.3절        |
+| 2026-12-14 | Slack 앱 만들기 링크     | 셀프호스팅은 유지하고, 매니페스트를 채운 생성 링크로 앱 만들기를 줄인다. README 버튼, `jmc slack app-link`, `jmc init` 안내 | 5.5, 9.1절 |
+| 2026-12-14 | Docker 없이 터미널 실행 | Docker Desktop 없이 `serve`를 정식 선택지로 둔다. `--env <file>` 전역 옵션 추가. Windows는 작업 스케줄러(로그온 트리거 + 5분 반복 시간 트리거, 관리자 권한 불필요), macOS·Linux는 예시 | 9.1, 11.4절 |
 | 2026-12-14 | 기술 스택 정리        | HTTP는 express 유지(SDK OAuth 라우터가 express용). Hono·date-fns·pure-rand는 쓰지 않음. 대화형 설정은 `@clack/prompts`, 서버 로그는 pino | 11.1, 11.2절 |
 | 2026-12-13 | 운영 형태             | 항상 켜진 팀 기기 1대가 서버(`jmc serve`, DB), 팀원은 Slack과 원격 MCP로 사용. 개인 노트북 호스팅은 전제로 하지 않음 | 11.4절       |
 
@@ -975,7 +984,9 @@ JMC의 LLM 작업은 범위가 좁다(짧은 한국어 메시지, 맥락별 도�
 | 'Slack으로 로그인', OAuth 앱 허용 목록 | 완료, 통합 테스트(Slack은 가짜 응답. 실제 Slack 앱으로는 미확인) | `src/adapters/mcp/oauth.ts` |
 | OAuth 인가 서버 (메타데이터, 동적 등록, 로그인 화면, PKCE, 갱신·폐기), `/jmc login`, `jmc token login-code` | 완료. HTTP 흐름 전체를 테스트하고 빌드한 CLI와 브라우저로 로그인 화면 확인. **claude.ai·ChatGPT 실제 연결은 미검증**(공개 https 주소 필요) | `src/adapters/mcp` |
 | Docker 배포 (`Dockerfile`, `compose.yaml`, `.env.example`) | 완료. 로컬 Docker에서 빌드·init·토큰·헬스체크·자동 재시작 확인. arm64(라즈베리 파이)는 미검증 | 저장소 루트 |
-| 카카오 지도 (주변 일괄 수집, 키워드 검색, 주소 변환) | 작성, **실제 API 미검증** (키 필요) | `src/providers/map` |
+| Slack 앱 만들기 링크 (`jmc slack app-link`, `jmc init` 안내, README 버튼) | 완료. 링크가 매니페스트로 되돌아오는지, YAML·README와 같은지 테스트. Slack에 로그인한 상태에서 미리 채워진 화면이 뜨는지는 미확인 | `src/adapters/slack/manifest.ts`, `src/adapters/cli/open.ts` |
+| Docker 없이 터미널 실행 (`--env`, OS별 상시 실행 예시) | 완료. `--env` 읽기·우선순위·없는 파일 오류 확인. Windows 작업 스케줄러 등록·재시작·중지 확인. macOS·Linux 예시는 미검증 | `src/adapters/cli/main.ts`, README |
+| 카카오 지도 (주변 일괄 수집, 키워드 검색, 주소 변환) | 작성, **실제 API 미검증** (키 필요). 단계별 확인 스크립트 `npx tsx scripts/kakao-check.ts`(키 연결 → 주소 → 주변 조회 → 목록 출력, 임시 `JMC_HOME`에서 실행) | `src/providers/map`, `scripts/kakao-check.ts` |
 | CLI (9장 대부분) | 완료 | `src/adapters/cli` |
 | 개인별 쿨타임, 불참·따로 먹은 곳 보고, "아직 안 가 봤어요" 근거 | 완료, 단위·통합 테스트 | `src/core/score.ts`, `src/services/recommendation.ts` |
 | 대화형 첫 설정 (`jmc`, `jmc init`) | 완료, 대본 프롬프터로 흐름 테스트. **실제 터미널 입력은 미확인** | `src/adapters/cli/setup.ts` |

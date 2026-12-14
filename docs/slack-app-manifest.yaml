@@ -24,6 +24,8 @@ oauth_config:
   scopes:
     bot:
       - app_mentions:read
+      - channels:read # member_left_channel 이벤트(공개 채널)
+      - groups:read # member_left_channel 이벤트(비공개 채널)
       - channels:history
       - groups:history
       - im:history

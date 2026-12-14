@@ -6,6 +6,7 @@ import { createTeam, findMember, findTeam, setTeamLocation } from "../../service
 import { insertMember } from "../../services/members";
 import { closeDb, openDb } from "../../store/db";
 import type { Member, Team } from "../../store/schema";
+import { slackAppCreateUrl } from "../slack/manifest";
 import { mcpEndpoint } from "./remote";
 
 /**
@@ -30,6 +31,8 @@ export interface SetupDeps {
   log: (line: string) => void;
   /** Tries the server with the token; returns an error message, or null when it works. */
   checkRemote: (server: string, token: string) => Promise<string | null>;
+  /** Opens a URL in the browser. Absent in tests and when there is no desktop to open it on. */
+  openUrl?: (url: string) => boolean;
 }
 
 export interface InitResult {
@@ -183,7 +186,20 @@ async function setupLocal(d: SetupDeps, mode: "server" | "solo"): Promise<void> 
 
   if (mode === "server") {
     if (await prompt.confirm("Slack 봇을 연결할까요?", true)) {
-      log("Slack 앱은 docs/slack-app-manifest.yaml로 만들어요 (README의 Slack 절).");
+      const link = slackAppCreateUrl();
+      log(
+        [
+          "",
+          "Slack 앱이 아직 없으면 아래 링크로 만들어요. 설정이 미리 채워져 있어요.",
+          link,
+          "  1) 워크스페이스를 고르고 Create",
+          "  2) Basic Information → App-Level Tokens → connections:write 범위로 앱 토큰(xapp-…) 만들기",
+          "  3) Install App → 설치 후 Bot User OAuth Token(xoxb-…) 복사",
+          "",
+        ].join("\n"),
+      );
+      if (d.openUrl && (await prompt.confirm("브라우저에서 앱 만들기 페이지를 열까요?", true)))
+        if (!d.openUrl(link)) log("브라우저를 열지 못했어요. 위 링크를 복사해 여세요.");
       const bot = (await prompt.secret("봇 토큰 (xoxb-…, 비우면 나중에): ")).trim();
       if (bot) settings.set("slack.bot_token", bot);
       const app = (await prompt.secret("앱 토큰 (xapp-…, 비우면 나중에): ")).trim();

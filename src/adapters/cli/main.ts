@@ -53,6 +53,8 @@ import { parsePublicUrl, startMcpHttp } from "../mcp/http";
 import { parseRedirectHosts } from "../mcp/oauth";
 import { serveStdio, serveStdioProxy } from "../mcp/server";
 import { startSlack } from "../slack/app";
+import { slackAppCreateUrl } from "../slack/manifest";
+import { openUrl } from "./open";
 import { addSchemaOptions, collectSchemaOptions } from "./options";
 import { askSecretClack, clackPrompter } from "./prompter";
 import { mcpEndpoint, RemoteError, type RemoteInvoker, remoteInvoker } from "./remote";
@@ -207,6 +209,7 @@ async function wizard(g: ReturnType<typeof globals>): Promise<void> {
     cfgPath: g.config,
     home: jmcHome(),
     log: (l) => console.log(l),
+    openUrl,
     async checkRemote(server, token) {
       const r = remoteInvoker(server, token);
       try {
@@ -229,7 +232,8 @@ async function execute(
 ): Promise<void> {
   const res = await rt.invoke(tool, input);
   if (res.status === "ok") return print(rt, tool, res.result);
-  console.log(`⚠️  ${res.summary}`);
+  // stderr in --json mode, so stdout stays one JSON document
+  (rt.json ? console.error : console.log)(`⚠️  ${res.summary}`);
   if (!rt.yes) {
     if (!interactive())
       throw new CliError("확인이 필요해요. 계속하려면 --yes 옵션을 붙여 다시 실행하세요.", 2);
@@ -331,7 +335,21 @@ const program = new Command("jmc")
   .option("--config <path>", "설정 파일 경로")
   .option("--server <url>", "원격 JMC 서버로 실행 (remote.server, JMC_SERVER)")
   .option("--token <token>", "원격 서버용 개인 토큰 (remote.token, JMC_TOKEN)")
-  .showHelpAfterError();
+  .option("--env <file>", "환경변수 파일 읽기 (KEY=값 형식. 이미 있는 환경변수가 우선)")
+  .showHelpAfterError()
+  // before any subcommand runs, so keys, LLM detection and JMC_HOME all see the file
+  .hook("preAction", (_root, action) => {
+    const file = action.optsWithGlobals().env as string | undefined;
+    if (!file) return;
+    // Not --env-file: node scans all of argv for that flag and handles it itself.
+    // loadEnvFile also exits the process on a missing file instead of throwing.
+    if (!existsSync(file)) throw new CliError(`환경변수 파일이 없어요: ${file}`);
+    try {
+      process.loadEnvFile(file);
+    } catch (e) {
+      throw new CliError(`환경변수 파일을 읽지 못했어요: ${file} (${(e as Error).message})`);
+    }
+  });
 
 // `jmc` alone: the first run starts the setup, like other agent CLIs; afterwards, help
 program.action(async (_o: unknown, command: Command) => {
@@ -674,6 +692,18 @@ program
     }
     const rt = runtime(command);
     await serveStdio(registry, () => ({ ...rt.ctx, source: "mcp", now: new Date() }));
+  });
+
+const slackCmd = program.command("slack").description("Slack 앱");
+slackCmd
+  .command("app-link")
+  .description("설정이 채워진 Slack 앱 만들기 링크 (docs/slack-app-manifest.yaml과 같은 내용)")
+  .option("--open", "브라우저에서 열기")
+  .action((opts: { open?: boolean }) => {
+    const link = slackAppCreateUrl();
+    console.log(link);
+    if (opts.open && !openUrl(link))
+      console.error("브라우저를 열지 못했어요. 위 링크를 복사해 여세요.");
   });
 
 const token = program.command("token").description("MCP용 개인 토큰");

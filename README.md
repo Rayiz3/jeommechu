@@ -59,7 +59,9 @@ node dist/cli.mjs feedback 국밥 --rating 4 --tag salty
 
 ## Slack
 
-1. https://api.slack.com/apps 에서 **Create New App → From an app manifest**를 고르고 [docs/slack-app-manifest.yaml](docs/slack-app-manifest.yaml)을 붙여 넣어요.
+1. **[Slack 앱 만들기](https://api.slack.com/apps?new_app=1&manifest_json=%7B%22display_information%22%3A%7B%22name%22%3A%22JMC%22%2C%22description%22%3A%22%ED%8C%80%20%EC%A0%90%EC%8B%AC%20%EB%A9%94%EB%89%B4%20%EC%B6%94%EC%B2%9C%22%2C%22background_color%22%3A%22%232f6f4f%22%7D%2C%22features%22%3A%7B%22bot_user%22%3A%7B%22display_name%22%3A%22JMC%22%2C%22always_online%22%3Atrue%7D%2C%22app_home%22%3A%7B%22messages_tab_enabled%22%3Atrue%2C%22messages_tab_read_only_enabled%22%3Afalse%7D%2C%22slash_commands%22%3A%5B%7B%22command%22%3A%22%2Fjmc%22%2C%22description%22%3A%22%EC%B1%84%EB%84%90%20%EC%97%B0%EA%B2%B0%2C%20%EC%98%A4%EB%8A%98%20%EC%B9%B4%EB%93%9C%2C%20%EB%8F%84%EC%9B%80%EB%A7%90%22%2C%22usage_hint%22%3A%22connect%20%3C%ED%8C%80%20%EC%9D%B4%EB%A6%84%3E%20%7C%20time%20%7C%20today%20%7C%20feedback%20%7C%20token%20%7C%20login%20%7C%20help%22%2C%22should_escape%22%3Afalse%7D%5D%7D%2C%22oauth_config%22%3A%7B%22scopes%22%3A%7B%22bot%22%3A%5B%22app_mentions%3Aread%22%2C%22channels%3Aread%22%2C%22groups%3Aread%22%2C%22channels%3Ahistory%22%2C%22groups%3Ahistory%22%2C%22im%3Ahistory%22%2C%22im%3Awrite%22%2C%22chat%3Awrite%22%2C%22commands%22%2C%22users%3Aread%22%5D%7D%7D%2C%22settings%22%3A%7B%22event_subscriptions%22%3A%7B%22bot_events%22%3A%5B%22app_mention%22%2C%22message.channels%22%2C%22message.groups%22%2C%22message.im%22%2C%22member_left_channel%22%5D%7D%2C%22interactivity%22%3A%7B%22is_enabled%22%3Atrue%7D%2C%22socket_mode_enabled%22%3Atrue%2C%22org_deploy_enabled%22%3Afalse%2C%22token_rotation_enabled%22%3Afalse%7D%7D)**를 눌러요. 설정이 미리 채워져 있어서 워크스페이스만 고르고 **Create**를 누르면 돼요.
+   - 링크가 안 열리면 https://api.slack.com/apps 에서 **Create New App → From an app manifest**를 고르고 [docs/slack-app-manifest.yaml](docs/slack-app-manifest.yaml)을 붙여 넣어요.
+   - 같은 링크는 `jmc slack app-link`(브라우저로 열기: `--open`)로도 볼 수 있고, `jmc init`에서 "이 PC를 팀 서버로"를 고르면 안내해요.
 2. **Basic Information → App-Level Tokens**에서 `connections:write` 범위로 앱 토큰(`xapp-…`)을 만들어요.
 3. **Install App**으로 워크스페이스에 설치하고 봇 토큰(`xoxb-…`)을 복사해요.
 4. 토큰을 저장하고 실행해요. 값을 비워 두면 입력을 숨겨서 물어보고 OS 키체인에 저장해요. 환경변수(`SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, `ANTHROPIC_API_KEY`)로 둬도 돼요. 토큰은 저장소나 설정 예시에 넣지 마세요.
@@ -99,9 +101,67 @@ docker compose logs -f
 - 데이터(DB, 설정, 저장한 키)는 Docker 볼륨 `jmc-data`에 있어요.
 - MCP 포트는 기본으로 이 기기(`127.0.0.1:8787`)에만 열려요. 사내망에서 바로 붙으려면 `compose.yaml`의 포트를 `"8787:8787"`로 바꾸고, 사무실 밖에서 쓰려면 HTTPS 터널이나 리버스 프록시 뒤에 두세요.
 - 호스트에서 도는 Ollama를 쓰려면 `OLLAMA_HOST=http://host.docker.internal:11434`로 두세요.
-- Windows·macOS에서는 Docker Desktop을 로그인할 때 시작하도록 설정해 두세요.
+- Windows·macOS에서는 Docker Desktop을 로그인할 때 시작하도록 설정해 두세요. Docker Desktop 없이 돌리려면 아래 "Docker 없이"를 보세요.
 
-**Docker 없이 (Linux systemd)**: 예시예요. 경로와 사용자는 바꿔 쓰세요.
+**Docker 없이 (터미널)**: Node.js만 있으면 돼요.
+
+```bash
+corepack pnpm install
+corepack pnpm build
+node dist/cli.mjs init --team 우리팀 --user 홍길동
+node dist/cli.mjs config set slack.bot_token    # OS 키체인에 저장돼요
+node dist/cli.mjs config set slack.app_token
+node dist/cli.mjs serve --mcp-http
+```
+
+- 키를 Docker용 `.env`에 이미 적어 두었다면 `--env`로 그 파일을 읽어요: `node dist/cli.mjs --env .env serve --mcp-http`. 같은 이름의 환경변수가 이미 있으면 그쪽이 우선해요.
+- 이렇게 띄우면 터미널을 닫거나 PC를 재시작할 때 서버도 꺼져요. 항상 켜 두려면 아래처럼 OS에 등록하세요. 경로는 저장소를 받은 위치로 바꿔 쓰세요.
+- 데이터는 `~/.jmc/`(`JMC_HOME`)에 있어요.
+
+*Windows (작업 스케줄러)*: 로그온하면 시작하고, 꺼져 있으면 5분 안에 다시 띄워요. 관리자 권한은 필요 없어요. PowerShell에서 실행하세요.
+
+```powershell
+$dir = "C:\jmc"   # 저장소 경로
+$node = (Get-Command node).Source
+$action = New-ScheduledTaskAction -Execute $node -Argument "`"$dir\dist\cli.mjs`" --env `"$dir\.env`" serve --mcp-http" -WorkingDirectory $dir
+$triggers = @(
+  (New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME),   # 로그온하면 바로 시작
+  (New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 5))   # 꺼져 있으면 다시 시작
+)
+$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit 0 -MultipleInstances IgnoreNew -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+Register-ScheduledTask -TaskName JMC -Action $action -Trigger $triggers -Settings $settings
+Start-ScheduledTask -TaskName JMC
+```
+
+- 로그가 보이는 콘솔 창이 하나 떠요. 창을 닫으면 서버가 꺼지고, 5분 안에 다시 떠요.
+- 멈추기: `Stop-ScheduledTask -TaskName JMC`, 등록 해제: `Unregister-ScheduledTask -TaskName JMC`.
+- `.env`를 쓰지 않으면 `--env …` 부분을 빼세요(키는 `config set`으로 저장).
+- PC에 로그온해 있어야 돌아가요. 로그온 없이 돌리려면 작업 스케줄러에서 "사용자의 로그온 여부에 관계없이 실행"을 고르세요(관리자 권한과 Windows 암호 필요). 이때는 OS 키체인을 못 쓸 수 있으니 `.env`에 키를 두고 `JMC_SECRET_STORE=file`도 함께 넣으세요.
+
+*macOS (launchd)*: 예시예요(미검증). `~/Library/LaunchAgents/com.jmc.serve.plist`로 저장하고 `launchctl load ~/Library/LaunchAgents/com.jmc.serve.plist`.
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.jmc.serve</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/opt/homebrew/bin/node</string>
+    <string>/Users/me/jmc/dist/cli.mjs</string>
+    <string>--env</string><string>/Users/me/jmc/.env</string>
+    <string>serve</string><string>--mcp-http</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>/Users/me/.jmc/serve.log</string>
+  <key>StandardErrorPath</key><string>/Users/me/.jmc/serve.log</string>
+</dict>
+</plist>
+```
+
+*Linux (systemd)*: 예시예요(미검증). 경로와 사용자는 바꿔 쓰세요.
 
 ```ini
 # /etc/systemd/system/jmc.service
@@ -112,12 +172,14 @@ After=network-online.target
 [Service]
 User=jmc
 Environment=JMC_SECRET_STORE=file
-ExecStart=/usr/bin/node /opt/jmc/dist/cli.mjs serve --mcp-http
+ExecStart=/usr/bin/node /opt/jmc/dist/cli.mjs --env /opt/jmc/.env serve --mcp-http
 Restart=always
 
 [Install]
 WantedBy=multi-user.target
 ```
+
+`systemctl enable --now jmc`로 켜고 `journalctl -u jmc -f`로 로그를 봐요.
 
 **권한과 보안**: 관리자 여부는 DB에 저장된 역할로 판단해요.
 - Slack은 Slack 계정, 원격 MCP는 토큰으로 누구인지 확인해요. 팀원은 이 두 경로로만 쓰게 해 주세요.
