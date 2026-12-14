@@ -20,6 +20,7 @@ import {
   type TextContext,
   type ToolCall,
 } from "../../llm/rules";
+import type { Log, LogLevel } from "../../logger";
 import type { MapProvider } from "../../providers/map/types";
 import { actorOf, createTeam, findTeam } from "../../services/admin";
 import {
@@ -98,7 +99,7 @@ export interface SlackDeps {
   llm: Llm | null;
   map?: MapProvider | null;
   now?: () => Date;
-  log?: (msg: string) => void;
+  log?: Log;
   /** Public base URL of the server (OAuth connectors), shown in `/jmc login`. */
   publicUrl?: string | null;
 }
@@ -159,7 +160,7 @@ export class SlackService {
       const team = this.teamById(e.teamId);
       if (!team?.slackChannel) return;
       const redraw = cardTool ? this.afterCardTool(team, e.tool, e.result) : this.refreshCard(team);
-      redraw.catch((err: Error) => this.log(`[slack] 카드 갱신 실패: ${err.message}`));
+      redraw.catch((err: Error) => this.log(`[slack] 카드 갱신 실패: ${err.message}`, "error"));
     });
   }
 
@@ -167,8 +168,9 @@ export class SlackService {
     return this.d.now?.() ?? new Date();
   }
 
-  private log(msg: string): void {
-    (this.d.log ?? console.log)(msg);
+  private log(msg: string, level?: LogLevel): void {
+    if (this.d.log) this.d.log(msg, level);
+    else (level === "error" ? console.error : console.log)(msg);
   }
 
   private ctx(actor: Actor, rawText?: string): ToolContext {
@@ -194,7 +196,7 @@ export class SlackService {
       return { kind: "confirm", token: r.token, summary: r.summary };
     } catch (e) {
       if (e instanceof ToolError) return { kind: "error", message: e.message };
-      this.log(`[slack] ${name} 실패: ${(e as Error).stack ?? e}`);
+      this.log(`[slack] ${name} 실패: ${(e as Error).stack ?? e}`, "error");
       return { kind: "error", message: "처리하다 문제가 생겼어요. 잠시 후 다시 시도해 주세요." };
     }
   }
@@ -281,7 +283,10 @@ export class SlackService {
     if (!team.slackChannel) return;
     const r = await this.run(this.system(team), "open_today", {});
     if (r.kind !== "ok") {
-      this.log(`[slack] ${team.name}: 카드 생성 실패 ${r.kind === "error" ? r.message : ""}`);
+      this.log(
+        `[slack] ${team.name}: 카드 생성 실패 ${r.kind === "error" ? r.message : ""}`,
+        "error",
+      );
       return;
     }
     const session = getSession(this.d.db, team.id, r.result.today.date)!;
@@ -487,7 +492,7 @@ export class SlackService {
           return;
         }
       } catch (e) {
-        this.log(`[slack] LLM 실패, 규칙으로 저장: ${(e as Error).message}`);
+        this.log(`[slack] LLM 실패, 규칙으로 저장: ${(e as Error).message}`, "warn");
       }
     }
     // without an LLM (or when it found nothing): the reply itself is the review
@@ -557,7 +562,7 @@ export class SlackService {
           );
         calls = parsed.calls;
       } catch (e) {
-        this.log(`[slack] LLM 실패: ${(e as Error).message}`);
+        this.log(`[slack] LLM 실패: ${(e as Error).message}`, "warn");
         return this.reply(
           where,
           "⚠️ 자연어 해석에 실패했어요. 버튼이나 짧은 답장(`2번`, 지점 이름)을 써 주세요.",
@@ -676,7 +681,7 @@ export class SlackService {
         await this.d.slack.post({ channel, ...msg });
         sent++;
       } catch (e) {
-        this.log(`[slack] ${m.name} DM 실패: ${(e as Error).message}`);
+        this.log(`[slack] ${m.name} DM 실패: ${(e as Error).message}`, "error");
       }
     }
     return sent;

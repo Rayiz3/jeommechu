@@ -17,6 +17,7 @@ import type { ToolRegistry } from "../../tools";
 
 export { parsePublicUrl };
 
+import type { Log } from "../../logger";
 import { JmcOAuthProvider, personalTokenVerifier, type SlackSignIn } from "./oauth";
 import { createMcpServer } from "./server";
 
@@ -37,7 +38,7 @@ export interface McpHttpOptions {
   redirectHosts?: string[] | "*";
   /** "Slack으로 로그인" on the sign-in page, with the Slack app's OAuth credentials. */
   slackSignIn?: SlackSignIn | null;
-  log?: (msg: string) => void;
+  log?: Log;
 }
 
 /** A small per-IP limit for the sign-in form (login codes are short). */
@@ -57,7 +58,7 @@ function limiter(max: number, windowMs: number) {
 }
 
 export function createMcpApp(o: Omit<McpHttpOptions, "port" | "host">): express.Express {
-  const log = o.log ?? console.log;
+  const log: Log = o.log ?? ((msg) => console.log(msg));
   const app = express();
   app.disable("x-powered-by");
   // behind a tunnel or reverse proxy on the same machine or network
@@ -100,7 +101,7 @@ export function createMcpApp(o: Omit<McpHttpOptions, "port" | "host">): express.
       express.urlencoded({ extended: false }),
       (req, res) => {
         provider.handleLogin(req, res).catch((e: Error) => {
-          log(`[oauth] 로그인 처리 실패: ${e.message}`);
+          log(`[oauth] 로그인 처리 실패: ${e.message}`, "error");
           if (!res.headersSent) res.status(500).type("text").send("문제가 생겼어요.");
         });
       },
@@ -109,7 +110,7 @@ export function createMcpApp(o: Omit<McpHttpOptions, "port" | "host">): express.
     const handle =
       (fn: (req: Request, res: Response) => Promise<void>) => (req: Request, res: Response) => {
         fn(req, res).catch((e: Error) => {
-          log(`[oauth] Slack 로그인 처리 실패: ${e.message}`);
+          log(`[oauth] Slack 로그인 처리 실패: ${e.message}`, "error");
           if (!res.headersSent) res.status(500).type("text").send("문제가 생겼어요.");
         });
       };
@@ -156,7 +157,7 @@ export function createMcpApp(o: Omit<McpHttpOptions, "port" | "host">): express.
       await server.connect(transport);
       await transport.handleRequest(req, res, req.body);
     } catch (e) {
-      log(`[mcp] 요청 실패: ${(e as Error).message}`);
+      log(`[mcp] 요청 실패: ${(e as Error).message}`, "error");
       if (!res.headersSent)
         res
           .status(500)

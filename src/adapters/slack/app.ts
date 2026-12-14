@@ -1,5 +1,6 @@
 import { App, LogLevel } from "@slack/bolt";
 import type { Llm } from "../../llm";
+import type { Log } from "../../logger";
 import type { MapProvider } from "../../providers/map/types";
 import type { DB } from "../../store/db";
 import type { ToolRegistry } from "../../tools";
@@ -46,11 +47,11 @@ export interface SlackOptions {
   botToken: string;
   appToken: string;
   publicUrl?: string | null;
-  log?: (msg: string) => void;
+  log?: Log;
 }
 
 export async function startSlack(opts: SlackOptions) {
-  const log = opts.log ?? console.log;
+  const log: Log = opts.log ?? ((msg) => console.log(msg));
   const app = new App({
     token: opts.botToken,
     appToken: opts.appToken,
@@ -78,7 +79,7 @@ export async function startSlack(opts: SlackOptions) {
       try {
         await fn(args);
       } catch (e) {
-        log(`[slack] 처리 실패: ${(e as Error).stack ?? e}`);
+        log(`[slack] 처리 실패: ${(e as Error).stack ?? e}`, "error");
       }
     };
 
@@ -232,7 +233,7 @@ export async function startSlack(opts: SlackOptions) {
   );
 
   app.error(async (e: Error) => {
-    log(`[slack] 오류: ${e.message}`);
+    log(`[slack] 오류: ${e.message}`, "error");
   });
 
   await app.start();

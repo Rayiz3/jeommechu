@@ -1,6 +1,6 @@
 # JMC 설계 문서
 
-> 상태: 초안 (마지막 갱신 2026-12-13: 따로 먹은 곳 답장 처리와 맥락별 도구 목록(5.1, 6.4), 개인별 쿨타임과 불참 보고(4.8), 시뮬레이터(4.10), 대화형 첫 설정(9.1), 백업·복원과 지점 내보내기·불러오기·영구 삭제(9.2), CLI 원격 모드(9.1), 'Slack으로 로그인'과 OAuth 앱 허용 목록(8.3), 범위 제외 3건, 신원 확인과 신뢰 경계(8.3) 명시, Slack 알림 시각과 후기 답장 처리(5.1, 5.2, 10), 팀원별 피드백 요청(8.2), OAuth 커넥터(8.3), Docker 배포, 원격 프록시 재연결, 운영 형태(11.4) 명시, 2단계 LLM 파싱, Ollama 네이티브 연동, 키 관리(`jmc config`), 개인 토큰, MCP(stdio·원격) 구현)
+> 상태: 초안 (마지막 갱신 2026-12-14: 기술 스택을 구현에 맞춤(express 유지, `@clack/prompts`·pino 도입, 11.1), 8.4·12.3·14.1의 낡은 서술 정리. 2026-12-13: 따로 먹은 곳 답장 처리와 맥락별 도구 목록(5.1, 6.4), 개인별 쿨타임과 불참 보고(4.8), 시뮬레이터(4.10), 대화형 첫 설정(9.1), 백업·복원과 지점 내보내기·불러오기·영구 삭제(9.2), CLI 원격 모드(9.1), 'Slack으로 로그인'과 OAuth 앱 허용 목록(8.3), 범위 제외 3건, 신원 확인과 신뢰 경계(8.3) 명시, Slack 알림 시각과 후기 답장 처리(5.1, 5.2, 10), 팀원별 피드백 요청(8.2), OAuth 커넥터(8.3), Docker 배포, 원격 프록시 재연결, 운영 형태(11.4) 명시, 2단계 LLM 파싱, Ollama 네이티브 연동, 키 관리(`jmc config`), 개인 토큰, MCP(stdio·원격) 구현)
 > 이름: **JMC** (점심 메뉴 추천 / 저녁 메뉴 추천의 중의적 표현) · CLI `jmc`
 
 점심 메뉴를 추천하는 셀프호스팅 오픈소스 도구. 팀 단위로 Slack 알림과 피드백을 주고받고, Claude나 Codex 같은 에이전트에서 MCP로도 쓸 수 있다.
@@ -533,10 +533,10 @@ get_stats({
 
 | 방식                                                                     | 클라이언트                               | 노출 범위                                                                              |
 | ------------------------------------------------------------------------ | ---------------------------------------- | -------------------------------------------------------------------------------------- |
-| **로컬 stdio 프록시** (기본): 사용자 PC의 `jmc mcp`가 서버 HTTP API 호출 | Claude Desktop, Claude Code, Codex CLI   | 사내망·VPN(Tailscale 등) 접근이면 충분                                                 |
+| **로컬 stdio 프록시** (기본): 사용자 PC의 `jmc mcp`가 원격 서버의 `/mcp`로 전달 | Claude Desktop, Claude Code, Codex CLI   | 사내망·VPN(Tailscale 등) 접근이면 충분                                                 |
 | **원격 MCP** (선택): 서버가 Streamable HTTP 제공                         | 위 + claude.ai 웹·모바일, ChatGPT 커넥터 | 공급자 서버가 접속하므로 인터넷에 노출된 HTTPS 필요 (Cloudflare Tunnel 등) + 인증 필수 |
 
-두 방식은 같은 도메인 API를 호출하며 전송 계층만 다르다.
+두 방식은 같은 도구 레지스트리를 호출하며 전송 계층만 다르다.
 
 ---
 
@@ -728,19 +728,19 @@ jmc feedback 김밥 --rating 4 --tag cheap
 | Slack       | @slack/bolt (Socket Mode)                  | 공개 URL 불필요                                                               |
 | MCP         | @modelcontextprotocol/sdk                  | stdio와 Streamable HTTP 지원                                                  |
 | LLM         | Vercel AI SDK (`ai` + 공급자 패키지)       | Anthropic, OpenAI, Ollama를 같은 인터페이스로. zod 도구 정의를 바로 받음      |
-| HTTP        | Hono                                       | 내부 API(stdio 프록시용)와 원격 MCP 엔드포인트                                |
+| HTTP        | express                                    | 원격 MCP 엔드포인트와 OAuth. MCP SDK의 OAuth 라우터·Bearer 미들웨어(8.3절)가 express용이라 함께 쓴다. 별도 내부 API는 없다 |
 | 스케줄러    | croner                                     | 시간대 지원 cron, 프로세스 내장                                               |
-| 날짜·시간대 | date-fns + @date-fns/tz                    |                                                                               |
+| 날짜·시간대 | `Intl.DateTimeFormat` (내장)               | 팀 시간대의 날짜·시각 계산. 날짜는 `YYYY-MM-DD` 문자열(`src/core/dates.ts`)로 다뤄 별도 라이브러리가 필요 없다 |
 | 공휴일      | date-holidays                              | 한국 공휴일 건너뛰기                                                          |
 | 한글 검색   | es-hangul                                  | 초성 검색, 자모 분해로 지점 매칭                                              |
-| 난수        | 시드 고정 PRNG (pure-rand 또는 mulberry32) | 추천 재현, 테스트, `--seed`                                                   |
+| 난수        | 시드 고정 PRNG (mulberry32, 직접 구현)     | 추천 재현, 테스트, `--seed`                                                   |
 | 지도        | 카카오 로컬 REST API (fetch 직접 호출)     | 장소 검색, 주소→좌표 변환                                                     |
 | CLI         | commander + @clack/prompts                 | 도구 스키마에서 옵션 자동 생성, `jmc init` 대화형 설정                        |
 | 키 저장     | @napi-rs/keyring                           | OS 키체인                                                                     |
-| 로깅        | pino                                       |                                                                               |
+| 로깅        | pino (+ pino-pretty)                       | `jmc serve`의 로그. 터미널이면 읽기 쉬운 줄, 아니면(Docker, systemd) JSON 한 줄씩. `JMC_LOG_LEVEL`(기본 info) |
 | 테스트      | vitest                                     |                                                                               |
 | 린트·포맷   | Biome                                      |                                                                               |
-| 빌드        | tsdown (또는 tsup)                         |                                                                               |
+| 빌드        | tsdown                                     |                                                                               |
 | 배포        | npm 패키지 + Docker 이미지 (node:24-slim)  | `jmc serve`는 Docker Compose + SQLite 볼륨                                    |
 | CI          | GitHub Actions                             |                                                                               |
 
@@ -758,8 +758,7 @@ jeommechu/
 │  ├─ providers/map/ # 카카오 (교체 가능한 인터페이스)
 │  ├─ adapters/
 │  │  ├─ slack/      # Bolt, Block Kit 카드, 버튼 핸들러
-│  │  ├─ mcp/        # stdio와 HTTP 전송
-│  │  ├─ http/       # Hono 내부 API
+│  │  ├─ mcp/        # stdio와 HTTP 전송, OAuth (express)
 │  │  └─ cli/        # commander
 │  ├─ scheduler/     # croner, 팀별 작업
 │  └─ sim/           # 시뮬레이터
@@ -857,7 +856,6 @@ jmc config unset anthropic.api_key
 - 비밀 값은 OS 키체인(`@napi-rs/keyring`, 서비스 이름 `jmc`)에 저장한다. `JMC_HOME`을 바꾸면 서비스 이름에 해시를 붙여 기본 항목과 섞이지 않게 한다.
 - 키체인을 쓸 수 없거나 `JMC_SECRET_STORE=file`이면 `$JMC_HOME/secrets.json`(권한 600)에 저장한다. 비밀이 아닌 값은 `config.json`의 `settings`에 둔다.
 - 명령줄 인자로 비밀 값을 주면 셸 기록에 남는다고 경고한다. `--stdin`도 지원한다.
-- 대화형 `jmc init`의 LLM 설정 단계는 아직 없다.
 
 - 키는 OS 키체인(Windows 자격 증명 관리자, macOS 키체인, Linux Secret Service)에 저장하는 것을 기본으로 한다.
 - 키체인을 쓸 수 없는 서버나 Docker 환경에서는 권한을 제한한 설정 파일이나 `.env`에 저장한다.
@@ -935,6 +933,7 @@ JMC의 LLM 작업은 범위가 좁다(짧은 한국어 메시지, 맥락별 도�
 | 2026-12-13 | 후기 답장             | 후기 질문에 대한 DM 답장을 그 점심의 피드백으로 저장(메모 + 평점·태그 추출). 질문은 하루 한 번, 독촉 없음 | 5.2절        |
 | 2026-12-13 | 팀원별 피드백 요청    | pending을 저장하지 않고 계산(최근 3일, 점심이 있던 날 − 평가·거절·패스). 거절만 저장. 채널과 무관하게 닫힘 | 8.2절        |
 | 2026-12-13 | OAuth 커넥터          | JMC가 인가 서버(SDK 라우터, 동적 등록, PKCE). 로그인은 Slack `/jmc login` 일회용 코드나 개인 토큰. 연결은 `api_tokens`의 oauth 행 | 8.3절        |
+| 2026-12-14 | 기술 스택 정리        | HTTP는 express 유지(SDK OAuth 라우터가 express용). Hono·date-fns·pure-rand는 쓰지 않음. 대화형 설정은 `@clack/prompts`, 서버 로그는 pino | 11.1, 11.2절 |
 | 2026-12-13 | 운영 형태             | 항상 켜진 팀 기기 1대가 서버(`jmc serve`, DB), 팀원은 Slack과 원격 MCP로 사용. 개인 노트북 호스팅은 전제로 하지 않음 | 11.4절       |
 
 ### 13.2 데이터로 정할 항목
@@ -959,7 +958,7 @@ JMC의 LLM 작업은 범위가 좁다(짧은 한국어 메시지, 맥락별 도�
 | core 추천 엔진 (필터, 점수, 쿨타임, softmax, 탐험 크레딧, 다양성, 팀 합산) | 완료, 단위 테스트 | `src/core` |
 | 저장소 (SQLite + Drizzle, 마이그레이션) | 완료 | `src/store`, `drizzle/` |
 | 도구 레지스트리 (검증, 권한, 2단계 확인, 이벤트 로그, undo) | 완료, 통합 테스트 | `src/tools` |
-| 도구 30개 (7.2절 전체 + `search_map`, `open_today`) | 완료 | `src/tools/defs` |
+| 도구 32개 (7.2절 전체 + `search_map`, `open_today`) + 시스템 도구 `confirm`, `undo` | 완료 | `src/tools/defs`, `src/tools/registry.ts` |
 | 팀원 관리 도구, Slack 신원 서비스 (자동 등록, 연결, 비활성, 채널 연결) | 완료, 통합 테스트 | `src/tools/defs/members.ts`, `src/services/members.ts` |
 | Slack 어댑터 (카드, 버튼, 스레드 답장, 멘션, DM, 피드백 DM, `/jmc`, 확인·되돌리기 버튼) | 완료, 가짜 Slack 클라이언트로 통합 테스트. **실제 Slack 워크스페이스에서는 미검증** | `src/adapters/slack` |
 | 스케줄러 (1분 간격, 근무일·한국 공휴일, 늦은 시작 시 피드백 시각 전까지 카드 발송) | 완료, 단위 테스트 | `src/scheduler` |
@@ -982,6 +981,8 @@ JMC의 LLM 작업은 범위가 좁다(짧은 한국어 메시지, 맥락별 도�
 | 대화형 첫 설정 (`jmc`, `jmc init`) | 완료, 대본 프롬프터로 흐름 테스트. **실제 터미널 입력은 미확인** | `src/adapters/cli/setup.ts` |
 | `jmc simulate` | 완료, 단위 테스트. 기본값 조정은 안 함(4.10절) | `src/sim` |
 | `backup`/`restore`, `place export`/`load`/`purge` | 완료, 빌드한 CLI로 수동 확인 | `src/services/transfer.ts` |
+| 대화형 설정 프롬프트를 `@clack/prompts`로 교체(선택은 화살표, 비밀 값은 가림, Esc·Ctrl+C로 취소) | 완료. 흐름 테스트는 대본 프롬프터 그대로. **실제 터미널 입력은 미확인** | `src/adapters/cli/prompter.ts` |
+| 서버 로그 pino (수준: info/warn/error) | 완료. 빌드한 CLI로 JSON 출력과 터미널 출력 확인 | `src/logger.ts` |
 
 ### 14.2 아직 없는 것
 

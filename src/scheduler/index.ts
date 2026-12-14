@@ -8,6 +8,7 @@ import {
   type TeamSettings,
   type WEEKDAYS,
 } from "../domain/settings";
+import type { Log } from "../logger";
 import { getSession } from "../services/recommendation";
 import type { DB } from "../store/db";
 import { type Team, teams } from "../store/schema";
@@ -87,7 +88,7 @@ export async function tick(
   db: DB,
   runner: JobRunner,
   now = new Date(),
-  log: (msg: string) => void = console.log,
+  log: Log = (msg) => console.log(msg),
 ): Promise<void> {
   const connected = db.select().from(teams).where(isNotNull(teams.slackChannel)).all();
   for (const team of connected) {
@@ -108,11 +109,11 @@ export async function tick(
         else await runner.sendFeedbackDms(team);
       }
     } catch (e) {
-      log(`[scheduler] ${team.name}: 실패 ${(e as Error).message}`);
+      log(`[scheduler] ${team.name}: 실패 ${(e as Error).message}`, "error");
     }
   }
 }
 
-export function startScheduler(db: DB, runner: JobRunner, log?: (msg: string) => void): Cron {
+export function startScheduler(db: DB, runner: JobRunner, log?: Log): Cron {
   return new Cron("* * * * *", { protect: true }, () => tick(db, runner, new Date(), log));
 }

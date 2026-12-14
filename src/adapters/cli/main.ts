@@ -9,6 +9,7 @@ import { TAGS, tagToAspect } from "../../domain/aspects";
 import { keyValueToPatch, parseSettingValue } from "../../domain/settings";
 import { KEYS, keyDef, mask, Settings } from "../../keys";
 import { buildLlmContext, createLlm, detectLlm, parseWithLlm, toolsFor } from "../../llm";
+import { createLogger, logTo } from "../../logger";
 import { KakaoMapProvider } from "../../providers/map/kakao";
 import { startScheduler } from "../../scheduler";
 import {
@@ -53,8 +54,9 @@ import { parseRedirectHosts } from "../mcp/oauth";
 import { serveStdio, serveStdioProxy } from "../mcp/server";
 import { startSlack } from "../slack/app";
 import { addSchemaOptions, collectSchemaOptions } from "./options";
+import { askSecretClack, clackPrompter } from "./prompter";
 import { mcpEndpoint, RemoteError, type RemoteInvoker, remoteInvoker } from "./remote";
-import { initLocal, type Prompter, runSetup } from "./setup";
+import { initLocal, runSetup } from "./setup";
 
 const registry = createRegistry();
 
@@ -177,37 +179,6 @@ function runtime(cmd: Command): Runtime {
   };
 }
 
-/** Reads a line without echoing it (for secrets). */
-async function askSecret(question: string): Promise<string> {
-  process.stdout.write(question);
-  const stdin = process.stdin;
-  stdin.setRawMode?.(true);
-  stdin.resume();
-  stdin.setEncoding("utf8");
-  return new Promise((resolve, reject) => {
-    let value = "";
-    const onData = (chunk: string) => {
-      for (const ch of chunk) {
-        if (ch === "\r" || ch === "\n") {
-          stdin.setRawMode?.(false);
-          stdin.pause();
-          stdin.off("data", onData);
-          process.stdout.write("\n");
-          return resolve(value);
-        }
-        if (ch === "\u0003") {
-          stdin.setRawMode?.(false);
-          stdin.off("data", onData);
-          return reject(new CliError("취소했어요."));
-        }
-        if (ch === "\u007f" || ch === "\b") value = value.slice(0, -1);
-        else value += ch;
-      }
-    };
-    stdin.on("data", onData);
-  });
-}
-
 async function readStdin(): Promise<string> {
   const chunks: Buffer[] = [];
   for await (const c of process.stdin) chunks.push(c as Buffer);
@@ -229,34 +200,9 @@ function print(rt: Pick<ToolRuntime, "json">, tool: string, result: unknown): vo
   console.log(rt.json ? JSON.stringify(result, null, 2) : formatResult(tool, result));
 }
 
-const terminalPrompter: Prompter = {
-  async text(question, o = {}) {
-    for (;;) {
-      const v = await ask(`${question}${o.default ? ` [${o.default}]` : ""}: `);
-      if (v) return v;
-      if (o.default) return o.default;
-      if (o.optional) return "";
-    }
-  },
-  secret: (question) => askSecret(question),
-  async select(question, choices) {
-    console.log(question);
-    for (const [i, c] of choices.entries()) console.log(`  ${i + 1}) ${c.label}`);
-    for (;;) {
-      const v = await ask(`번호 [1]: `);
-      const picked = choices[v ? Number(v) - 1 : 0];
-      if (picked) return picked.value;
-    }
-  },
-  async confirm(question, def = false) {
-    const v = await ask(`${question} [${def ? "Y/n" : "y/N"}] `);
-    return v ? /^y(es)?$|^네|^응|^예/i.test(v) : def;
-  },
-};
-
 async function wizard(g: ReturnType<typeof globals>): Promise<void> {
   await runSetup({
-    prompt: terminalPrompter,
+    prompt: clackPrompter,
     settings: settingsOf(g),
     cfgPath: g.config,
     home: jmcHome(),
@@ -574,7 +520,8 @@ program
         );
       const db = openDb(config.dbPath);
       const map = KakaoMapProvider.fromEnv(env);
-      const log = (msg: string) => console.log(`${new Date().toLocaleTimeString("ko-KR")} ${msg}`);
+      const logger = createLogger();
+      const log = logTo(logger);
       const stops: (() => unknown)[] = [];
 
       if (wantSlack) {
@@ -640,7 +587,7 @@ program
             "   'Slack으로 로그인'을 켜려면 slack.client_id, slack.client_secret을 설정하세요 (리디렉션 URL: <공개 주소>/oauth/slack/callback)",
           );
         if (opts.host !== "127.0.0.1" && opts.host !== "localhost")
-          log("⚠️  외부에 열 때는 HTTPS 프록시(Cloudflare Tunnel 등) 뒤에 두세요.");
+          log("⚠️  외부에 열 때는 HTTPS 프록시(Cloudflare Tunnel 등) 뒤에 두세요.", "warn");
       }
       const stop = async () => {
         log("종료하는 중…");
@@ -947,7 +894,7 @@ configCmd
       if (opts.stdin) v = (await readStdin()).trim();
       if (v === undefined) {
         if (!interactive()) throw new CliError("값을 주거나 --stdin을 쓰세요.");
-        v = def.secret ? await askSecret(`${key}: `) : await ask(`${key}: `);
+        v = def.secret ? await askSecretClack(key) : await ask(`${key}: `);
       }
       if (!v) throw new CliError("빈 값은 저장하지 않아요. 지우려면 `jmc config unset`.");
       if (def.secret && value !== undefined)
