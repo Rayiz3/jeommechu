@@ -103,6 +103,7 @@ describe("scheduler", () => {
   it("skips weekends and public holidays", () => {
     const base = { settings, cardPosted: false, feedbackSent: false };
     expect(dueJobs({ ...base, holiday: false, clock: at("2026-12-12T03:00:00Z") })).toEqual([]); // Sat
+    expect(dueJobs({ ...base, holiday: false, clock: at("2026-12-13T03:00:00Z") })).toEqual([]); // Sun
     expect(dueJobs({ ...base, holiday: true, clock: at("2026-12-14T03:00:00Z") })).toEqual([]);
     expect(isKoreanHoliday("2026-12-25")).toBe(true);
     expect(isKoreanHoliday("2026-12-14")).toBe(false);
