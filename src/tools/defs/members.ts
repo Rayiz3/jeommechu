@@ -1,5 +1,7 @@
 import { eq } from "drizzle-orm";
 import { z } from "zod";
+import { errors as E } from "../../messages/errors";
+import { summaries } from "../../messages/tools";
 import {
   activeAdminCount,
   hasRecords,
@@ -34,7 +36,7 @@ const memberField = z.string().min(1).describe("Member name or ID, as returned b
 const roleField = z.enum(["admin", "member"]);
 const slackIdField = z
   .string()
-  .regex(/^[UW][A-Z0-9]{2,}$/, "Slack user ID 형식이 아니에요 (예: U012ABCDEF)")
+  .regex(/^[UW][A-Z0-9]{2,}$/, E.badSlackUserId)
   .describe("Slack user ID from a mention like <@U012ABCDEF>. Omit outside Slack.");
 
 function findByName(ctx: ToolContext, name: string): Member | null {
@@ -46,7 +48,7 @@ function requireMember(ctx: ToolContext, query: string): Member {
   const all = teamMembers(ctx.db, ctx.actor.teamId, { includeInactive: true });
   const hit = all.find((m) => m.id === query) ?? findByName(ctx, query);
   if (!hit)
-    throw new ToolError("not_found", `멤버가 없어요: ${query}`, {
+    throw new ToolError("not_found", E.memberNotFound(query), {
       members: all.filter((m) => !m.deactivatedAt).map((m) => m.name),
     });
   return hit;
@@ -95,7 +97,7 @@ export const addMemberTool = defineTool({
     if (slackId) {
       const owner = memberBySlackId(ctx.db, team.id, slackId);
       if (owner) {
-        if (!owner.deactivatedAt) throw new ToolError("conflict", `이미 팀원이에요: ${owner.name}`);
+        if (!owner.deactivatedAt) throw new ToolError("conflict", E.alreadyTeammate(owner.name));
         setMemberActive(ctx.db, owner.id, true, ctx.now);
         return ok(
           { member: memberView({ ...owner, deactivatedAt: null }), action: "reactivated" },
@@ -107,11 +109,7 @@ export const addMemberTool = defineTool({
     const same = findByName(ctx, input.name);
     if (same) {
       if (slackId) {
-        if (same.slackUserId)
-          throw new ToolError(
-            "conflict",
-            `같은 이름의 멤버가 이미 다른 Slack 계정과 연결돼 있어요: ${same.name}`,
-          );
+        if (same.slackUserId) throw new ToolError("conflict", E.nameLinkedElsewhere(same.name));
         const linked = ctx.db
           .update(members)
           .set({ slackUserId: slackId, deactivatedAt: null })
@@ -120,7 +118,7 @@ export const addMemberTool = defineTool({
           .get();
         return ok({ member: memberView(linked), action: "linked" }, restoreFields(same));
       }
-      if (!same.deactivatedAt) throw new ToolError("conflict", `이미 있는 멤버예요: ${same.name}`);
+      if (!same.deactivatedAt) throw new ToolError("conflict", E.memberExists(same.name));
       setMemberActive(ctx.db, same.id, true, ctx.now);
       return ok(
         { member: memberView({ ...same, deactivatedAt: null }), action: "reactivated" },
@@ -165,13 +163,12 @@ export const setMemberRoleTool = defineTool({
   effect: "write",
   role: "admin",
   confirm: true,
-  summarize: (input, ctx) =>
-    `${requireMember(ctx, input.member).name}의 역할을 ${input.role}(으)로 바꿔요`,
+  summarize: (input, ctx) => summaries.setRole(requireMember(ctx, input.member).name, input.role),
   handler: (ctx, input) => {
     const m = requireMember(ctx, input.member);
     if (m.role === input.role) return ok({ member: memberView(m), changed: false });
     if (m.role === "admin" && !m.deactivatedAt && activeAdminCount(ctx.db, m.teamId) <= 1)
-      throw new ToolError("conflict", "마지막 관리자는 member로 바꿀 수 없어요.");
+      throw new ToolError("conflict", E.lastAdminRole);
     ctx.db.update(members).set({ role: input.role }).where(eq(members.id, m.id)).run();
     return ok(
       { member: memberView({ ...m, role: input.role }), changed: true },
@@ -191,16 +188,14 @@ export const removeMemberTool = defineTool({
   input: z.object({ member: memberField }),
   effect: "destructive",
   role: "admin",
-  summarize: (input, ctx) =>
-    `${requireMember(ctx, input.member).name}을(를) 팀에서 빼요 (기록이 있으면 비활성으로 남겨요)`,
+  summarize: (input, ctx) => summaries.removeMember(requireMember(ctx, input.member).name),
   handler: (ctx, input) => {
     const m = requireMember(ctx, input.member);
-    if (m.id === ctx.actor.memberId)
-      throw new ToolError("conflict", "자기 자신은 뺄 수 없어요. 다른 관리자에게 부탁하세요.");
+    if (m.id === ctx.actor.memberId) throw new ToolError("conflict", E.cannotRemoveSelf);
     if (m.role === "admin" && !m.deactivatedAt && activeAdminCount(ctx.db, m.teamId) <= 1)
-      throw new ToolError("conflict", "마지막 관리자는 뺄 수 없어요.");
+      throw new ToolError("conflict", E.lastAdminRemove);
     if (hasRecords(ctx.db, m.id)) {
-      if (m.deactivatedAt) throw new ToolError("conflict", `이미 빠진 멤버예요: ${m.name}`);
+      if (m.deactivatedAt) throw new ToolError("conflict", E.alreadyRemoved(m.name));
       setMemberActive(ctx.db, m.id, false, ctx.now);
       return ok({ member: memberView(m), action: "deactivated" }, restoreFields(m));
     }

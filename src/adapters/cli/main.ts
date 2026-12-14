@@ -10,6 +10,9 @@ import { keyValueToPatch, parseSettingValue } from "../../domain/settings";
 import { KEYS, keyDef, mask, Settings } from "../../keys";
 import { buildLlmContext, createLlm, detectLlm, parseWithLlm, toolsFor } from "../../llm";
 import { createLogger, logTo } from "../../logger";
+import { cli as T } from "../../messages/cli";
+import { common } from "../../messages/common";
+import { errors as E } from "../../messages/errors";
 import { KakaoMapProvider } from "../../providers/map/kakao";
 import { startScheduler } from "../../scheduler";
 import {
@@ -98,12 +101,9 @@ function globals(cmd: Command): {
   return cmd.optsWithGlobals();
 }
 
-const NO_CONFIG =
-  "설정이 없어요. `jmc init`을 실행하면 팀 서버에 연결할지, 이 PC를 서버로 쓸지 차례로 물어봐요.";
-
 function localConfig(g: { config?: string }): LocalConfig {
   const config = loadConfig(configPath(g.config));
-  if (!isLocal(config)) throw new CliError(NO_CONFIG);
+  if (!isLocal(config)) throw new CliError(T.noConfig);
   return config;
 }
 
@@ -113,12 +113,8 @@ function remoteTarget(g: ReturnType<typeof globals>): { server: string; token: s
   const server = g.server ?? env.JMC_SERVER;
   if (!server) return null;
   const token = g.token ?? env.JMC_TOKEN;
-  if (!token)
-    throw new CliError(
-      "원격 모드에는 토큰이 필요해요. --token, JMC_TOKEN, 또는 `jmc config set remote.token`으로 넣어 주세요. 토큰은 Slack `/jmc token`으로 받아요.",
-    );
-  if (g.as || g.team)
-    throw new CliError("원격 모드에서는 --as, --team을 쓸 수 없어요. 토큰의 주인으로 실행돼요.");
+  if (!token) throw new CliError(T.remoteNeedsToken);
+  if (g.as || g.team) throw new CliError(T.remoteNoAsTeam);
   return { server, token };
 }
 
@@ -153,16 +149,13 @@ function envOf(
 /** For commands that need this PC's database (server-side administration). */
 function runtime(cmd: Command): Runtime {
   const g = globals(cmd);
-  if (remoteTarget(g))
-    throw new CliError(
-      "이 명령은 서버 기기에서만 쓸 수 있어요(원격 모드 미지원). 원격 설정을 무시하려면 JMC_SERVER를 비우거나 `jmc config unset remote.server`를 실행하세요.",
-    );
+  if (remoteTarget(g)) throw new CliError(T.serverOnly);
   const config = localConfig(g);
   const db = openDb(config.dbPath);
   const team = findTeam(db, g.team ?? config.team);
-  if (!team) throw new CliError(`팀을 찾을 수 없어요: ${g.team ?? config.team}`);
+  if (!team) throw new CliError(T.teamNotFound(g.team ?? config.team));
   const member = findMember(db, team.id, g.as ?? config.user);
-  if (!member) throw new CliError(`'${team.name}' 팀에 멤버가 없어요: ${g.as ?? config.user}`);
+  if (!member) throw new CliError(T.memberNotInTeam(team.name, g.as ?? config.user));
   const ctx: ToolContext = {
     db,
     actor: actorOf(member),
@@ -233,12 +226,11 @@ async function execute(
   const res = await rt.invoke(tool, input);
   if (res.status === "ok") return print(rt, tool, res.result);
   // stderr in --json mode, so stdout stays one JSON document
-  (rt.json ? console.error : console.log)(`⚠️  ${res.summary}`);
+  (rt.json ? console.error : console.log)(T.confirmWarn(res.summary));
   if (!rt.yes) {
-    if (!interactive())
-      throw new CliError("확인이 필요해요. 계속하려면 --yes 옵션을 붙여 다시 실행하세요.", 2);
-    if (!/^y(es)?$/i.test(await ask("계속할까요? [y/N] "))) {
-      console.log("취소했어요.");
+    if (!interactive()) throw new CliError(T.needsYes, 2);
+    if (!/^y(es)?$/i.test(await ask(T.continueAsk))) {
+      console.log(T.cancelled);
       return;
     }
   }
@@ -249,11 +241,11 @@ async function execute(
 async function choose<T>(items: T[], label: (t: T) => string, ambiguous: string): Promise<T> {
   if (items.length === 1) return items[0]!;
   const list = items.map((t, i) => `  ${i + 1}) ${label(t)}`).join("\n");
-  if (!interactive()) throw new CliError(`${ambiguous} 더 정확히 입력해 주세요:\n${list}`);
+  if (!interactive()) throw new CliError(T.ambiguous(ambiguous, list));
   console.log(list);
-  const n = Number(await ask("번호를 고르세요: "));
+  const n = Number(await ask(T.pickNumber));
   const picked = items[n - 1];
-  if (!picked) throw new CliError("취소했어요.");
+  if (!picked) throw new CliError(T.cancelled);
   return picked;
 }
 
@@ -274,12 +266,12 @@ async function resolvePlace(
     genreLabel: string;
     match: number;
   }[];
-  if (hits.length === 0) throw new CliError(`'${query}'에 해당하는 지점이 없어요.`);
+  if (hits.length === 0) throw new CliError(T.placeNotFound(query));
   if (hits[0]!.match >= 100) return hits[0]!.id;
   const hit = await choose(
     hits,
     (h) => `${h.name} (${h.genreLabel}) ${h.id}`,
-    `'${query}'와(과) 맞는 지점이 여러 곳이에요.`,
+    T.placeAmbiguous(query),
   );
   return hit.id;
 }
@@ -324,18 +316,18 @@ const placeArg = async (rt: ToolRuntime, args: string[]) => ({
 });
 
 const program = new Command("jmc")
-  .description("JMC: 점심(저녁) 메뉴 추천")
-  .version("0.1.0", "-V, --version", "버전 보기")
-  .helpOption("-h, --help", "도움말 보기")
-  .helpCommand("help [command]", "명령 도움말 보기")
-  .option("--team <name>", "대상 팀 (기본: 설정의 팀)")
-  .option("--as <member>", "다른 멤버로 실행 (서버 기기 관리용, 인증 없음)")
-  .option("--json", "JSON으로 출력")
-  .option("-y, --yes", "확인 단계를 건너뛰기")
-  .option("--config <path>", "설정 파일 경로")
-  .option("--server <url>", "원격 JMC 서버로 실행 (remote.server, JMC_SERVER)")
-  .option("--token <token>", "원격 서버용 개인 토큰 (remote.token, JMC_TOKEN)")
-  .option("--env <file>", "환경변수 파일 읽기 (KEY=값 형식. 이미 있는 환경변수가 우선)")
+  .description(T.help.root)
+  .version("0.1.0", "-V, --version", T.help.version)
+  .helpOption("-h, --help", T.help.help)
+  .helpCommand("help [command]", T.help.helpCommand)
+  .option("--team <name>", T.help.optTeam)
+  .option("--as <member>", T.help.optAs)
+  .option("--json", T.help.optJson)
+  .option("-y, --yes", T.help.optYes)
+  .option("--config <path>", T.help.optConfig)
+  .option("--server <url>", T.help.optServer)
+  .option("--token <token>", T.help.optToken)
+  .option("--env <file>", T.help.optEnv)
   .showHelpAfterError()
   // before any subcommand runs, so keys, LLM detection and JMC_HOME all see the file
   .hook("preAction", (_root, action) => {
@@ -343,20 +335,17 @@ const program = new Command("jmc")
     if (!file) return;
     // Not --env-file: node scans all of argv for that flag and handles it itself.
     // loadEnvFile also exits the process on a missing file instead of throwing.
-    if (!existsSync(file)) throw new CliError(`환경변수 파일이 없어요: ${file}`);
+    if (!existsSync(file)) throw new CliError(T.envFileMissing(file));
     try {
       process.loadEnvFile(file);
     } catch (e) {
-      throw new CliError(`환경변수 파일을 읽지 못했어요: ${file} (${(e as Error).message})`);
+      throw new CliError(T.envFileUnreadable(file, (e as Error).message));
     }
   });
 
 // `jmc` alone: the first run starts the setup, like other agent CLIs; afterwards, help
 program.action(async (_o: unknown, command: Command) => {
-  if (command.args.length)
-    throw new CliError(
-      `알 수 없는 명령이에요: ${command.args[0]}\n\`jmc --help\`로 명령 목록을 볼 수 있어요.`,
-    );
+  if (command.args.length) throw new CliError(T.unknownCommand(command.args[0]!));
   const g = globals(command);
   const config = loadConfig(configPath(g.config));
   if (!isLocal(config) && !remoteTarget(g) && interactive()) return wizard(g);
@@ -366,22 +355,18 @@ program.action(async (_o: unknown, command: Command) => {
 // ── setup (CLI only) ──────────────────────────────────────────────────────────
 program
   .command("init")
-  .description("처음 설정. 옵션 없이 실행하면 서버 연결이나 이 PC 설정을 차례로 물어봐요")
-  .option("--user <name>", "내 이름 (팀 이름은 --team으로)")
-  .option("--db <path>", "DB 파일 경로")
-  .option("--timezone <tz>", "팀 시간대", "Asia/Seoul")
+  .description(T.help.init)
+  .option("--user <name>", T.help.initUser)
+  .option("--db <path>", T.help.initDb)
+  .option("--timezone <tz>", T.help.timezone, "Asia/Seoul")
   .action(async (opts: { user?: string; db?: string; timezone: string }, command: Command) => {
     const g = globals(command);
     if (!g.team && !opts.user) {
-      if (!interactive())
-        throw new CliError(
-          "대화형 설정은 터미널에서만 돼요. 예: jmc init --team 우리팀 --user 홍길동 (팀원 PC는 jmc config set remote.server …)",
-        );
+      if (!interactive()) throw new CliError(T.initInteractiveOnly);
       await wizard(g);
       return;
     }
-    if (!g.team || !opts.user)
-      throw new CliError("--team과 --user를 함께 주세요. 예: jmc init --team 우리팀 --user 홍길동");
+    if (!g.team || !opts.user) throw new CliError(T.initNeedsBoth);
     const r = initLocal({
       cfgPath: g.config,
       home: jmcHome(),
@@ -390,34 +375,29 @@ program
       dbPath: opts.db,
       timezone: opts.timezone,
     });
-    console.log(`✅ 준비됐어요: 팀 '${r.team.name}', 멤버 '${r.member.name}' (${r.member.role})`);
+    console.log(T.initDone(r.team.name, r.member.name, r.member.role));
     console.log(`   DB: ${r.dbPath}`);
-    console.log(`   설정: ${configPath(g.config)}`);
-    if (r.team.lat === null)
-      console.log(
-        '다음: `jmc location set "주소"` 또는 `jmc location set --lat <위도> --lng <경도>`',
-      );
+    console.log(T.initConfigPath(configPath(g.config)));
+    if (r.team.lat === null) console.log(T.initNext);
   });
 
 program
   .command("doctor")
-  .description("설정, DB, 외부 연동 상태 점검")
+  .description(T.help.doctor)
   .action(async (_opts: unknown, command: Command) => {
     const g = globals(command);
     const ok = (b: boolean) => (b ? "✅" : "⚠️ ");
     console.log(`Node ${process.version}`);
     const config = loadConfig(configPath(g.config));
-    console.log(`${ok(Boolean(config))} 설정: ${configPath(g.config)}`);
+    console.log(T.doctor.config(ok(Boolean(config)), configPath(g.config)));
     const target = remoteTarget(g);
     if (target) {
       const r = remoteInvoker(target.server, target.token);
       try {
         const res = await r.invoke("get_settings", { scope: "me" });
-        console.log(
-          `✅ 원격 서버: ${r.url.href} (연결됨${res.status === "ok" ? "" : ", 응답 이상"})`,
-        );
+        console.log(T.doctor.remoteOk(r.url.href, res.status !== "ok"));
       } catch (e) {
-        console.log(`⚠️  원격 서버: ${r.url.href} · ${(e as Error).message}`);
+        console.log(T.doctor.remoteFail(r.url.href, (e as Error).message));
       } finally {
         await r.close();
       }
@@ -432,30 +412,32 @@ program
         .all().length;
       console.log(`✅ DB: ${config.dbPath}`);
       console.log(
-        `✅ 팀 '${rt.team.name}' · 멤버 '${rt.ctx.actor.name}' (${rt.ctx.actor.role}) · 멤버 ${teamMembers(rt.db, rt.team.id).length}명`,
+        T.doctor.team(
+          rt.team.name,
+          rt.ctx.actor.name,
+          rt.ctx.actor.role,
+          teamMembers(rt.db, rt.team.id).length,
+        ),
       );
       console.log(
-        `${ok(rt.team.lat !== null)} 위치: ${rt.team.lat !== null ? `${rt.team.address ?? ""} (${rt.team.lat}, ${rt.team.lng})` : "미설정"}`,
+        T.doctor.location(
+          ok(rt.team.lat !== null),
+          rt.team.lat !== null ? `${rt.team.address ?? ""} (${rt.team.lat}, ${rt.team.lng})` : null,
+        ),
       );
-      console.log(`${ok(count > 0)} 지점: ${count}곳`);
+      console.log(T.doctor.places(ok(count > 0), count));
     }
     const st = settingsOf(g);
     const env = st.effectiveEnv();
     const src = (key: string) => {
       const v = st.get(key);
-      return v
-        ? ` (${v.source === "env" ? "환경변수" : v.source === "keychain" ? "키체인" : v.source === "file" ? "secrets.json" : "설정"})`
-        : "";
+      return v ? ` (${T.doctor.source(v.source)})` : "";
     };
-    console.log(`${ok(Boolean(env.KAKAO_REST_API_KEY))} 카카오 지도 API 키${src("kakao.api_key")}`);
+    console.log(T.doctor.kakao(ok(Boolean(env.KAKAO_REST_API_KEY)), src("kakao.api_key")));
     const slack = Boolean(env.SLACK_BOT_TOKEN && env.SLACK_APP_TOKEN);
-    console.log(
-      `${ok(slack)} Slack 봇 토큰${slack ? src("slack.bot_token") : " · `jmc serve`에 필요 (`jmc config set slack.bot_token`)"}`,
-    );
+    console.log(T.doctor.slack(ok(slack), slack ? src("slack.bot_token") : null));
     const llm = await detectLlm(env);
-    console.log(
-      `${ok(Boolean(llm))} LLM: ${llm ? `${llm.provider} · ${llm.model}${llm.twoStage ? " · 2단계 파싱" : ""} (${llm.via})` : "감지 안 됨. Slack은 버튼과 짧은 답장만 이해해요"}`,
-    );
+    console.log(T.doctor.llm(ok(Boolean(llm)), llm));
     let publicErr = "";
     if (env.JMC_PUBLIC_URL) {
       try {
@@ -465,37 +447,30 @@ program
       }
     }
     const publicOk = Boolean(env.JMC_PUBLIC_URL) && !publicErr;
-    console.log(
-      `${ok(publicOk)} 공개 주소: ${env.JMC_PUBLIC_URL ? `${env.JMC_PUBLIC_URL}${publicErr ? ` · ${publicErr}` : " (OAuth 커넥터 사용 가능)"}` : "없음. claude.ai·ChatGPT 커넥터를 쓰려면 `jmc config set server.public_url`"}`,
-    );
+    console.log(T.doctor.publicUrl(ok(publicOk), env.JMC_PUBLIC_URL, publicErr));
     if (publicOk) {
       const slackOk = Boolean(env.SLACK_CLIENT_ID && env.SLACK_CLIENT_SECRET);
       console.log(
-        `${ok(slackOk)} Slack으로 로그인: ${slackOk ? `켜짐 (Slack 앱 리디렉션 URL: ${env.JMC_PUBLIC_URL!.replace(/\/$/, "")}/oauth/slack/callback)` : "꺼짐. 켜려면 `jmc config set slack.client_id`, `jmc config set slack.client_secret`"}`,
+        T.doctor.slackSignIn(ok(slackOk), slackOk ? env.JMC_PUBLIC_URL!.replace(/\/$/, "") : null),
       );
       const hosts = parseRedirectHosts(env.JMC_OAUTH_REDIRECT_HOSTS);
-      console.log(`✅ OAuth 허용 앱 호스트: ${hosts === "*" ? "모두 (*)" : hosts.join(", ")}`);
+      console.log(T.doctor.oauthHosts(hosts === "*" ? null : hosts));
     }
-    console.log(
-      `   비밀 값 저장소: ${st.secretStoreKind === "keychain" ? "OS 키체인" : "secrets.json"}`,
-    );
+    console.log(T.doctor.secretStore(st.secretStoreKind));
   });
 
 program
   .command("serve")
-  .description("Slack 봇(Socket Mode), 원격 MCP(HTTP), 점심·피드백 스케줄러 실행")
-  .option("--no-slack", "Slack 봇을 띄우지 않음")
-  .option("--no-scheduler", "스케줄러 없이 실행")
-  .option("--mcp-http", "원격 MCP(Streamable HTTP) 엔드포인트 /mcp 열기")
-  .option("--port <n>", "MCP HTTP 포트", Number, 8787)
-  .option("--host <addr>", "MCP HTTP 주소 (외부에 열려면 0.0.0.0)", "127.0.0.1")
-  .option(
-    "--public-url <url>",
-    "외부 접속 주소. 주면 OAuth(claude.ai·ChatGPT 커넥터)를 켬 (server.public_url)",
-  )
-  .option("--llm-provider <name>", "LLM 공급자 (anthropic|openai|ollama|none)")
-  .option("--llm-model <name>", "LLM 모델")
-  .option("--two-stage <mode>", "2단계 파싱 (auto|on|off)")
+  .description(T.help.serve)
+  .option("--no-slack", T.help.serveNoSlack)
+  .option("--no-scheduler", T.help.serveNoScheduler)
+  .option("--mcp-http", T.help.serveMcpHttp)
+  .option("--port <n>", T.help.servePort, Number, 8787)
+  .option("--host <addr>", T.help.serveHost, "127.0.0.1")
+  .option("--public-url <url>", T.help.servePublicUrl)
+  .option("--llm-provider <name>", T.help.llmProviderChoices)
+  .option("--llm-model <name>", T.help.llmModel)
+  .option("--two-stage <mode>", T.help.twoStage)
   .action(
     async (
       opts: {
@@ -531,11 +506,7 @@ program
       const appToken = env.SLACK_APP_TOKEN;
       const wantSlack = opts.slack && Boolean(botToken && appToken);
       if (!wantSlack && !opts.mcpHttp)
-        throw new CliError(
-          opts.slack
-            ? "Slack 토큰이 없어요. `jmc config set slack.bot_token`, `jmc config set slack.app_token`으로 저장하거나 SLACK_BOT_TOKEN, SLACK_APP_TOKEN 환경변수를 두세요. MCP만 열려면 --mcp-http를 붙이세요."
-            : "실행할 것이 없어요. --mcp-http를 붙이거나 Slack을 켜 주세요.",
-        );
+        throw new CliError(opts.slack ? T.serve.noSlackToken : T.serve.nothingToRun);
       const db = openDb(config.dbPath);
       const map = KakaoMapProvider.fromEnv(env);
       const logger = createLogger();
@@ -559,21 +530,15 @@ program
           });
         } catch (e) {
           const code = (e as any)?.data?.error ?? (e as Error).message;
-          throw new CliError(
-            `Slack에 연결하지 못했어요 (${code}). 봇 토큰, 앱 토큰과 앱의 Socket Mode 설정을 확인하세요.`,
-          );
+          throw new CliError(T.serve.slackFailed(code));
         }
         stops.push(() => started.app.stop());
-        log(`✅ Slack 연결됨 (Socket Mode) · DB ${config.dbPath}`);
-        log(
-          llm
-            ? `🧠 LLM: ${llm.provider} · ${llm.model}${llm.twoStage ? " · 2단계 파싱" : ""}`
-            : "🧠 LLM 없음: 버튼과 짧은 답장만 처리해요",
-        );
+        log(T.serve.slackConnected(config.dbPath));
+        log(T.serve.llm(llm));
         if (opts.scheduler) {
           const cron = startScheduler(db, started.svc, log);
           stops.push(() => cron.stop());
-          log("⏰ 스케줄러 시작 (1분 간격으로 팀별 점심·피드백 시각 확인)");
+          log(T.serve.scheduler);
         }
       }
       if (opts.mcpHttp) {
@@ -594,21 +559,21 @@ program
           log,
         });
         stops.push(() => new Promise((r) => http.close(r)));
-        log(`🔌 원격 MCP: http://${opts.host}:${opts.port}/mcp (Authorization: Bearer <토큰>)`);
+        log(T.serve.mcp(opts.host, opts.port));
         log(
           publicUrl
-            ? `🔐 OAuth 켜짐: 커넥터 주소 ${publicUrl.replace(/\/$/, "")}/mcp · 로그인: ${slackSignIn ? "Slack으로 로그인, " : ""}Slack /jmc login 코드, 개인 토큰 · 허용 앱 호스트: ${redirectHosts === "*" ? "모두" : redirectHosts.join(", ")}`
-            : "🔐 OAuth 꺼짐: claude.ai·ChatGPT 커넥터를 쓰려면 --public-url 또는 server.public_url을 설정하세요",
+            ? T.serve.oauthOn(
+                publicUrl.replace(/\/$/, ""),
+                Boolean(slackSignIn),
+                redirectHosts === "*" ? null : redirectHosts,
+              )
+            : T.serve.oauthOff,
         );
-        if (publicUrl && !slackSignIn)
-          log(
-            "   'Slack으로 로그인'을 켜려면 slack.client_id, slack.client_secret을 설정하세요 (리디렉션 URL: <공개 주소>/oauth/slack/callback)",
-          );
-        if (opts.host !== "127.0.0.1" && opts.host !== "localhost")
-          log("⚠️  외부에 열 때는 HTTPS 프록시(Cloudflare Tunnel 등) 뒤에 두세요.", "warn");
+        if (publicUrl && !slackSignIn) log(T.serve.slackSignInHint);
+        if (opts.host !== "127.0.0.1" && opts.host !== "localhost") log(T.serve.httpsHint, "warn");
       }
       const stop = async () => {
-        log("종료하는 중…");
+        log(T.serve.stopping);
         for (const s of stops) await s();
         process.exit(0);
       };
@@ -619,26 +584,26 @@ program
 
 program
   .command("backup [file]")
-  .description("DB 백업 (서버가 켜져 있어도 됨. 기본: $JMC_HOME/backups/)")
+  .description(T.help.backup)
   .action(async (file: string | undefined, _o: unknown, command: Command) => {
     const g = globals(command);
-    if (remoteTarget(g)) throw new CliError("백업은 서버 기기에서 실행하세요.");
+    if (remoteTarget(g)) throw new CliError(T.backup.serverOnly);
     const config = localConfig(g);
     const target = file ?? defaultBackupPath(jmcHome());
     try {
       await backupDb(config.dbPath, target);
     } catch (e) {
-      throw new CliError(`백업하지 못했어요: ${(e as Error).message}`);
+      throw new CliError(T.backup.failed((e as Error).message));
     }
-    console.log(`💾 백업했어요: ${target}`);
+    console.log(T.backup.done(target));
   });
 
 program
   .command("restore <file>")
-  .description("백업 파일로 DB 되돌리기 (서버를 먼저 멈추세요. 지금 DB는 자동 백업)")
+  .description(T.help.restore)
   .action(async (file: string, _o: unknown, command: Command) => {
     const g = globals(command);
-    if (remoteTarget(g)) throw new CliError("복원은 서버 기기에서 실행하세요.");
+    if (remoteTarget(g)) throw new CliError(T.restore.serverOnly);
     const config = localConfig(g);
     let info: { teams: string[]; places: number };
     try {
@@ -646,39 +611,31 @@ program
     } catch (e) {
       throw new CliError((e as Error).message);
     }
-    console.log(
-      `⚠️  지금 DB(${config.dbPath})를 백업 파일로 바꿔요. 팀: ${info.teams.join(", ") || "없음"} · 지점 ${info.places}곳`,
-    );
-    console.log("   jmc serve가 실행 중이면 먼저 멈추세요 (Docker: docker compose stop jmc).");
+    console.log(T.restore.warn(config.dbPath, info.teams.join(", "), info.places));
+    console.log(T.restore.stopServer);
     if (!globals(command).yes) {
-      if (!interactive())
-        throw new CliError("확인이 필요해요. 계속하려면 --yes 옵션을 붙여 다시 실행하세요.", 2);
-      if (!/^y(es)?$/i.test(await ask("계속할까요? [y/N] "))) return console.log("취소했어요.");
+      if (!interactive()) throw new CliError(T.needsYes, 2);
+      if (!/^y(es)?$/i.test(await ask(T.continueAsk))) return console.log(T.cancelled);
     }
     const safety = defaultBackupPath(jmcHome()).replace(/\.db$/, "-before-restore.db");
     if (existsSync(config.dbPath)) {
       await backupDb(config.dbPath, safety);
-      console.log(`   지금 DB는 ${safety}에 남겨 뒀어요.`);
+      console.log(T.restore.kept(safety));
     }
     restoreDb(file, config.dbPath);
     // brings an older backup up to the current schema
     const restored = openDb(config.dbPath);
     const hasTeam = Boolean(findTeam(restored, config.team));
     closeDb(restored);
-    if (!hasTeam)
-      console.log(
-        `   ⚠️ 설정의 팀 '${config.team}'이 백업에 없어요. \`jmc --team <팀> …\`으로 쓰거나 \`jmc init\`을 다시 실행하세요.`,
-      );
-    console.log("✅ 복원했어요. 서버를 다시 켜 주세요.");
+    if (!hasTeam) console.log(T.restore.teamMissing(config.team));
+    console.log(T.restore.done);
   });
 
 // ── MCP, tokens, LLM, settings ───────────────────────────────────────────────
 
 program
   .command("mcp")
-  .description(
-    "MCP 서버 (stdio). Claude Desktop, Claude Code, Codex 설정에 넣어 씀. --server를 주면 원격 서버로 중계",
-  )
+  .description(T.help.mcp)
   .action(async (_opts: unknown, command: Command) => {
     // with --server (or remote.server): a stdio proxy to the remote /mcp
     const target = remoteTarget(globals(command));
@@ -694,33 +651,31 @@ program
     await serveStdio(registry, () => ({ ...rt.ctx, source: "mcp", now: new Date() }));
   });
 
-const slackCmd = program.command("slack").description("Slack 앱");
+const slackCmd = program.command("slack").description(T.help.slack);
 slackCmd
   .command("app-link")
-  .description("설정이 채워진 Slack 앱 만들기 링크 (docs/slack-app-manifest.yaml과 같은 내용)")
-  .option("--open", "브라우저에서 열기")
+  .description(T.help.slackAppLink)
+  .option("--open", T.help.openBrowser)
   .action((opts: { open?: boolean }) => {
     const link = slackAppCreateUrl();
     console.log(link);
-    if (opts.open && !openUrl(link))
-      console.error("브라우저를 열지 못했어요. 위 링크를 복사해 여세요.");
+    if (opts.open && !openUrl(link)) console.error(T.openFailed);
   });
 
-const token = program.command("token").description("MCP용 개인 토큰");
+const token = program.command("token").description(T.help.token);
 token
   .command("issue")
-  .description("토큰 발급 (한 번만 표시)")
-  .option("--user <name>", "다른 멤버에게 발급 (관리자)")
-  .option("--days <n>", "유효 기간(일). 0이면 무기한", Number, 90)
-  .option("--label <text>", "메모 (예: 노트북 Claude)")
+  .description(T.help.tokenIssue)
+  .option("--user <name>", T.help.tokenIssueUser)
+  .option("--days <n>", T.help.tokenDays, Number, 90)
+  .option("--label <text>", T.help.tokenLabel)
   .action((opts: { user?: string; days: number; label?: string }, command: Command) => {
     const rt = runtime(command);
     let member = findMember(rt.db, rt.team.id, rt.ctx.actor.name)!;
     if (opts.user && opts.user !== member.name) {
-      if (rt.ctx.actor.role !== "admin")
-        throw new CliError("다른 멤버의 토큰은 관리자만 발급할 수 있어요.");
+      if (rt.ctx.actor.role !== "admin") throw new CliError(T.token.adminOnlyIssue);
       const target = findMember(rt.db, rt.team.id, opts.user);
-      if (!target) throw new CliError(`멤버가 없어요: ${opts.user}`);
+      if (!target) throw new CliError(T.token.noMember(opts.user));
       member = target;
     }
     const { token: t, row } = issueToken(rt.db, member, {
@@ -729,29 +684,30 @@ token
     });
     if (rt.json)
       return console.log(JSON.stringify({ token: t, id: row.id, expiresAt: row.expiresAt }));
-    console.log(`🔑 ${member.name}의 토큰을 발급했어요. 지금 한 번만 보여요:\n\n  ${t}\n`);
+    console.log(T.token.issued(member.name, t));
     console.log(
-      `   만료: ${row.expiresAt ? row.expiresAt.toISOString().slice(0, 10) : "없음"} · ID ${row.id}`,
+      T.token.expires(row.expiresAt ? row.expiresAt.toISOString().slice(0, 10) : null, row.id),
     );
-    console.log(
-      "   원격 MCP: Authorization: Bearer <토큰> · 로컬 프록시: jmc mcp --server <주소> --token <토큰>",
-    );
+    console.log(T.token.howToUse);
   });
 token
   .command("list")
-  .description("토큰 목록 (관리자는 --all로 팀 전체)")
-  .option("--all", "팀 전체")
+  .description(T.help.tokenList)
+  .option("--all", T.help.tokenListAll)
   .action((opts: { all?: boolean }, command: Command) => {
     const rt = runtime(command);
-    if (opts.all && rt.ctx.actor.role !== "admin")
-      throw new CliError("팀 전체 목록은 관리자만 볼 수 있어요.");
+    if (opts.all && rt.ctx.actor.role !== "admin") throw new CliError(T.token.adminOnlyList);
     const names = new Map(
       teamMembers(rt.db, rt.team.id, { includeInactive: true }).map((m) => [m.id, m.name]),
     );
     const rows = listTokens(rt.db, rt.team.id, opts.all ? undefined : rt.ctx.actor.memberId);
     const day = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : "-");
     const state = (t: (typeof rows)[number]) =>
-      t.revokedAt ? "폐기" : t.expiresAt && t.expiresAt < new Date() ? "만료" : "사용 중";
+      t.revokedAt
+        ? T.token.revoked
+        : t.expiresAt && t.expiresAt < new Date()
+          ? T.token.expired
+          : T.token.active;
     if (rt.json)
       return console.log(
         JSON.stringify(
@@ -764,60 +720,57 @@ token
       table(
         rows.map((t) => [
           t.id,
-          t.kind === "oauth" ? "커넥터" : t.prefix,
+          t.kind === "oauth" ? T.token.connector : t.prefix,
           names.get(t.memberId) ?? "?",
           t.label ?? "",
           day(t.expiresAt),
           day(t.lastUsedAt),
           state(t),
         ]),
-        ["ID", "종류/앞부분", "멤버", "메모·앱", "만료", "마지막 사용", "상태"],
+        T.token.columns,
       ),
     );
   });
 token
   .command("login-code")
-  .description("claude.ai·ChatGPT 커넥터 연결 화면에 넣을 일회용 코드 (10분)")
-  .option("--user <name>", "다른 멤버의 코드 (관리자)")
+  .description(T.help.loginCode)
+  .option("--user <name>", T.help.loginCodeUser)
   .action((opts: { user?: string }, command: Command) => {
     const rt = runtime(command);
     let member = findMember(rt.db, rt.team.id, rt.ctx.actor.name)!;
     if (opts.user && opts.user !== member.name) {
-      if (rt.ctx.actor.role !== "admin")
-        throw new CliError("다른 멤버의 코드는 관리자만 만들 수 있어요.");
+      if (rt.ctx.actor.role !== "admin") throw new CliError(T.token.adminOnlyCode);
       const target = findMember(rt.db, rt.team.id, opts.user);
-      if (!target) throw new CliError(`멤버가 없어요: ${opts.user}`);
+      if (!target) throw new CliError(T.token.noMember(opts.user));
       member = target;
     }
     const { code, expiresAt } = createLoginCode(rt.db, member);
     if (rt.json) return console.log(JSON.stringify({ code, expiresAt }));
-    console.log(`🔐 ${member.name}의 로그인 코드: ${code}  (10분, 한 번만)`);
-    console.log(
-      "   커넥터의 JMC 연결 화면에 넣으세요. Slack에서는 /jmc login 으로도 받을 수 있어요.",
-    );
+    console.log(T.token.loginCode(member.name, code));
+    console.log(T.token.loginCodeHint);
   });
 token
   .command("revoke <id>")
-  .description("토큰 폐기 (ID 또는 앞부분)")
+  .description(T.help.tokenRevoke)
   .action((id: string, _o: unknown, command: Command) => {
     const rt = runtime(command);
     const me = findMember(rt.db, rt.team.id, rt.ctx.actor.name)!;
     try {
       const row = revokeToken(rt.db, me, id);
-      console.log(`🗑️ 폐기했어요: ${row.id} (${row.prefix}…)`);
+      console.log(T.token.revokedOne(row.id, row.prefix));
     } catch (e) {
       throw new CliError((e as Error).message);
     }
   });
 
-const llmCmd = program.command("llm").description("LLM 연결 확인");
+const llmCmd = program.command("llm").description(T.help.llm);
 llmCmd
   .command("test [text...]")
-  .description("메시지를 도구 호출로 바꿔 보기 (실행하지 않음)")
-  .option("--context <ctx>", "맥락 (card|dm|mention)", "mention")
-  .option("--llm-provider <name>", "LLM 공급자")
-  .option("--llm-model <name>", "LLM 모델")
-  .option("--two-stage <mode>", "2단계 파싱 (auto|on|off)")
+  .description(T.help.llmTest)
+  .option("--context <ctx>", T.help.llmContext, "mention")
+  .option("--llm-provider <name>", T.help.llmProvider)
+  .option("--llm-model <name>", T.help.llmModel)
+  .option("--two-stage <mode>", T.help.twoStage)
   .action(
     async (
       words: string[],
@@ -832,12 +785,9 @@ llmCmd
         JMC_LLM_TWO_STAGE: opts.twoStage,
       });
       const cfg = await detectLlm(env);
-      if (!cfg)
-        throw new CliError(
-          "LLM이 설정되지 않았어요. `jmc config set anthropic.api_key` 등으로 키를 저장하거나 Ollama를 켜 주세요.",
-        );
+      if (!cfg) throw new CliError(T.llm.notConfigured);
       const llm = createLlm(cfg, env);
-      const text = words.join(" ") || "오늘은 국밥 감";
+      const text = words.join(" ") || T.llm.sample;
       const context = (
         ["card", "dm", "mention"].includes(opts.context) ? opts.context : "mention"
       ) as "card" | "dm" | "mention";
@@ -857,19 +807,17 @@ llmCmd
         text: r.text,
       };
       if (rt.json) return console.log(JSON.stringify(result, null, 2));
-      console.log(`🧠 ${llm.provider} · ${llm.model} · ${r.stages}단계 · ${result.ms}ms`);
+      console.log(T.llm.summary(llm.provider, llm.model, r.stages, result.ms));
       console.log(`💬 ${text}`);
-      if (r.calls.length === 0) console.log(`(도구 호출 없음) ${r.text}`);
+      if (r.calls.length === 0) console.log(T.llm.noCall(r.text));
       for (const c of r.calls) console.log(`→ ${c.name} ${JSON.stringify(c.input)}`);
     },
   );
 
-const configCmd = program
-  .command("config")
-  .description("프로그램 설정과 키 (비밀 값은 OS 키체인에 저장)");
+const configCmd = program.command("config").description(T.help.config);
 configCmd
   .command("list")
-  .description("설정 키와 현재 값의 출처")
+  .description(T.help.configList)
   .action((_o: unknown, command: Command) => {
     const g = globals(command);
     const st = settingsOf(g);
@@ -885,17 +833,15 @@ configCmd
             k.description,
           ];
         }),
-        ["키", "값", "출처", "환경변수", "설명"],
+        T.config.columns,
       ),
     );
-    console.log(
-      `비밀 값 저장소: ${st.secretStoreKind === "keychain" ? "OS 키체인" : "파일 (secrets.json, 권한 600)"}`,
-    );
+    console.log(T.config.secretStore(st.secretStoreKind));
   });
 configCmd
   .command("get <key>")
-  .description("값 보기 (비밀 값은 가려서)")
-  .option("--show", "비밀 값도 그대로 보기")
+  .description(T.help.configGet)
+  .option("--show", T.help.configShow)
   .action((key: string, opts: { show?: boolean }, command: Command) => {
     const st = settingsOf(globals(command));
     let v: ReturnType<Settings["get"]>;
@@ -904,13 +850,13 @@ configCmd
     } catch (e) {
       throw new CliError((e as Error).message);
     }
-    if (!v) return console.log("(없음)");
+    if (!v) return console.log(common.none);
     console.log(`${keyDef(key).secret && !opts.show ? mask(v.value) : v.value}  (${v.source})`);
   });
 configCmd
   .command("set <key> [value]")
-  .description("값 저장. 비밀 값은 value를 비우면 입력을 숨겨서 물어봄")
-  .option("--stdin", "값을 표준 입력에서 읽기")
+  .description(T.help.configSet)
+  .option("--stdin", T.help.configStdin)
   .action(
     async (key: string, value: string | undefined, opts: { stdin?: boolean }, command: Command) => {
       const st = settingsOf(globals(command));
@@ -923,28 +869,24 @@ configCmd
       let v = value;
       if (opts.stdin) v = (await readStdin()).trim();
       if (v === undefined) {
-        if (!interactive()) throw new CliError("값을 주거나 --stdin을 쓰세요.");
+        if (!interactive()) throw new CliError(T.config.needValue);
         v = def.secret ? await askSecretClack(key) : await ask(`${key}: `);
       }
-      if (!v) throw new CliError("빈 값은 저장하지 않아요. 지우려면 `jmc config unset`.");
-      if (def.secret && value !== undefined)
-        console.error("⚠️  비밀 값을 명령줄에 쓰면 셸 기록에 남아요. 다음부터는 값을 비워 두세요.");
+      if (!v) throw new CliError(T.config.emptyValue);
+      if (def.secret && value !== undefined) console.error(T.config.secretOnCommandLine);
       let where: string;
       try {
         where = st.set(key, v);
       } catch (e) {
         throw new CliError((e as Error).message);
       }
-      console.log(
-        `✅ ${key} 저장 (${where === "keychain" ? "OS 키체인" : where === "file" ? "secrets.json" : "config.json"})`,
-      );
-      if (process.env[def.env])
-        console.log(`   참고: 환경변수 ${def.env}가 있어서 그 값이 우선해요.`);
+      console.log(T.config.saved(key, where));
+      if (process.env[def.env]) console.log(T.config.envWins(def.env));
     },
   );
 configCmd
   .command("unset <key>")
-  .description("저장한 값 지우기 (환경변수는 건드리지 않음)")
+  .description(T.help.configUnset)
   .action((key: string, _o: unknown, command: Command) => {
     const st = settingsOf(globals(command));
     try {
@@ -952,51 +894,46 @@ configCmd
     } catch (e) {
       throw new CliError((e as Error).message);
     }
-    console.log(`🗑️ ${key} 지웠어요`);
+    console.log(T.config.unset(key));
   });
 
-const location = program.command("location").description("팀 위치");
+const location = program.command("location").description(T.help.location);
 location
   .command("set [address]")
-  .description("주소(카카오 API 필요) 또는 좌표로 팀 위치 설정")
-  .option("--lat <n>", "위도", Number)
-  .option("--lng <n>", "경도", Number)
+  .description(T.help.locationSet)
+  .option("--lat <n>", T.help.lat, Number)
+  .option("--lng <n>", T.help.lng, Number)
   .action(
     async (address: string | undefined, opts: { lat?: number; lng?: number }, command: Command) => {
       const rt = runtime(command);
-      if (rt.ctx.actor.role !== "admin") throw new CliError("팀 위치는 관리자만 바꿀 수 있어요.");
+      if (rt.ctx.actor.role !== "admin") throw new CliError(T.location.adminOnly);
       let loc: { lat: number; lng: number; address: string | null };
       if (opts.lat !== undefined && opts.lng !== undefined)
         loc = { lat: opts.lat, lng: opts.lng, address: address ?? null };
       else if (address) {
-        if (!rt.ctx.map)
-          throw new CliError(
-            "주소 검색에는 KAKAO_REST_API_KEY가 필요해요. --lat/--lng로 직접 입력할 수도 있어요.",
-          );
+        if (!rt.ctx.map) throw new CliError(T.location.needsKakao);
         const found = await rt.ctx.map.geocode(address);
-        if (!found) throw new CliError(`주소를 찾지 못했어요: ${address}`);
+        if (!found) throw new CliError(T.location.notFound(address));
         loc = found;
-      } else throw new CliError("주소 또는 --lat/--lng를 입력하세요.");
+      } else throw new CliError(T.location.needInput);
       setTeamLocation(rt.db, rt.team.id, loc);
-      console.log(`📍 팀 위치: ${loc.address ?? ""} (${loc.lat}, ${loc.lng})`);
+      console.log(T.location.set(loc.address, loc.lat, loc.lng));
     },
   );
 location
   .command("show")
-  .description("팀 위치 보기")
+  .description(T.help.locationShow)
   .action((_o: unknown, command: Command) => {
     const { team } = runtime(command);
     console.log(
-      team.lat === null
-        ? "위치가 설정되지 않았어요."
-        : `📍 ${team.address ?? ""} (${team.lat}, ${team.lng})`,
+      team.lat === null ? T.location.unset : T.location.show(team.address, team.lat, team.lng!),
     );
   });
 
-const team = program.command("team").description("팀 (이 PC의 DB 기준)");
+const team = program.command("team").description(T.help.team);
 team
   .command("list")
-  .description("팀 목록")
+  .description(T.help.teamList)
   .action((_o: unknown, command: Command) => {
     const g = globals(command);
     const cfg = localConfig(g);
@@ -1009,42 +946,44 @@ team
           t.slackChannel ?? "-",
           t.address ?? (t.lat === null ? "-" : `${t.lat}, ${t.lng}`),
         ]),
-        ["팀", "멤버", "Slack 채널", "위치"],
+        T.team.columns,
       ),
     );
   });
 team
   .command("create <name>")
-  .description("팀을 만들고 첫 관리자를 등록 (기본 팀은 바꾸지 않음)")
-  .requiredOption("--admin <name>", "첫 관리자 이름")
-  .option("--timezone <tz>", "팀 시간대", "Asia/Seoul")
+  .description(T.help.teamCreate)
+  .requiredOption("--admin <name>", T.help.teamAdmin)
+  .option("--timezone <tz>", T.help.timezone, "Asia/Seoul")
   .action((name: string, opts: { admin: string; timezone: string }, command: Command) => {
     const g = globals(command);
     const cfg = localConfig(g);
     const db = openDb(cfg.dbPath);
-    if (findTeam(db, name)) throw new CliError(`이미 있는 팀이에요: ${name}`);
+    if (findTeam(db, name)) throw new CliError(T.team.exists(name));
     const created = db.transaction(() => {
       const t = createTeam(db, name, { timezone: opts.timezone });
       insertMember(db, t.id, { name: opts.admin, role: "admin" });
       return t;
     });
-    console.log(`✅ 팀 '${created.name}'을(를) 만들었어요. 관리자: ${opts.admin}`);
-    console.log(`   이 팀으로 실행: jmc --team ${created.name} --as ${opts.admin} <명령>`);
+    console.log(T.team.created(created.name, opts.admin));
+    console.log(T.team.howToUse(created.name, opts.admin));
   });
 
-const member = program.command("member").description("팀 멤버");
+const member = program.command("member").description(T.help.member);
 member
   .command("list")
-  .description("멤버 목록")
-  .option("--all", "팀에서 빠진 멤버도 표시")
+  .description(T.help.memberList)
+  .option("--all", T.help.memberListAll)
   .action(async (opts: { all?: boolean }, command: Command) => {
     await execute(toolRuntime(command), "list_members", { include_inactive: opts.all ?? false });
   });
 member
   .command("add <name>")
-  .description("멤버 추가 (관리자). 같은 이름의 빠진 멤버는 다시 활성화")
-  .addOption(new Option("--role <role>", "역할").choices(["admin", "member"]).default("member"))
-  .option("--slack <userId>", "Slack user ID (예: U012ABCDEF). 같은 이름의 멤버가 있으면 연결")
+  .description(T.help.memberAdd)
+  .addOption(
+    new Option("--role <role>", T.help.role).choices(["admin", "member"]).default("member"),
+  )
+  .option("--slack <userId>", T.help.memberSlack)
   .action(async (name: string, opts: { role: string; slack?: string }, command: Command) => {
     await execute(toolRuntime(command), "add_member", {
       name,
@@ -1054,54 +993,54 @@ member
   });
 member
   .command("role <name> <role>")
-  .description("역할 변경 (관리자, admin|member)")
+  .description(T.help.memberSetRole)
   .action(async (name: string, role: string, _o: unknown, command: Command) => {
     await execute(toolRuntime(command), "set_member_role", { member: name, role });
   });
 member
   .command("remove <name>")
-  .description("멤버 빼기 (관리자). 기록이 있으면 비활성으로 남김")
+  .description(T.help.memberRemove)
   .action(async (name: string, _o: unknown, command: Command) => {
     await execute(toolRuntime(command), "remove_member", { member: name });
   });
 
 // ── places ────────────────────────────────────────────────────────────────────
-const place = program.command("place").description("지점 관리");
+const place = program.command("place").description(T.help.place);
 toolCommand(place, "search <query>", "search_places", {
-  description: "풀에서 지점 검색 (오타, 초성 가능)",
+  description: T.help.placeSearch,
   omit: ["query"],
   build: (_rt, args) => ({ query: args[0] }),
 });
-toolCommand(place, "list", "list_places", { description: "지점 목록" });
+toolCommand(place, "list", "list_places", { description: T.help.placeList });
 toolCommand(place, "show <place>", "get_place", {
-  description: "지점 상세",
+  description: T.help.placeShow,
   omit: ["place_id"],
   build: async (rt, args) => ({ place_id: await resolvePlace(rt, args[0]!, true) }),
 });
 toolCommand(place, "add", "add_place", {
-  description: "지점 추가 (직접 입력 또는 --from-map)",
-  extend: (c) => c.option("--from-map <query>", "카카오 지도에서 검색해 추가"),
+  description: T.help.placeAdd,
+  extend: (c) => c.option("--from-map <query>", T.help.placeFromMap),
   build: async (rt, _args, opts) => {
     if (!opts.fromMap) return {};
     const res = await rt.invoke("search_map", { query: opts.fromMap });
     const results = (res.status === "ok" ? res.result : []) as any[];
-    if (results.length === 0) throw new CliError(`지도에서 찾지 못했어요: ${opts.fromMap}`);
+    if (results.length === 0) throw new CliError(T.place.notOnMap(opts.fromMap));
     const picked = await choose(
       results,
       (r) => `${r.name} · ${r.category} · ${r.address ?? ""}`,
-      "지도 검색 결과가 여러 곳이에요.",
+      T.place.mapAmbiguous,
     );
     const { distanceM: _d, ...map } = picked;
     return { map };
   },
 });
 toolCommand(place, "import", "import_places", {
-  description: "팀 위치 주변 음식점을 지도에서 일괄 가져오기",
+  description: T.help.placeImport,
 });
 toolCommand(place, "edit <place>", "update_place", {
-  description: "지점 속성 수정",
+  description: T.help.placeEdit,
   omit: ["place_id"],
-  extend: (c) => c.option("--clear <fields>", "비울 항목 (예: price-min,hours)"),
+  extend: (c) => c.option("--clear <fields>", T.help.placeClear),
   build: async (rt, args, opts) => {
     const cleared = Object.fromEntries(
       String(opts.clear ?? "")
@@ -1114,22 +1053,22 @@ toolCommand(place, "edit <place>", "update_place", {
   },
 });
 toolCommand(place, "remove <place>", "remove_place", {
-  description: "풀에서 제거 (기록 유지, 확인 필요)",
+  description: T.help.placeRemove,
   omit: ["place_id"],
   build: placeArg,
 });
 toolCommand(place, "restore <place>", "restore_place", {
-  description: "제거한 지점 복원",
+  description: T.help.placeRestore,
   omit: ["place_id"],
   build: async (rt, args) => ({ place_id: await resolvePlace(rt, args[0]!, true) }),
 });
 
 place
   .command("export")
-  .description("지점 목록 내보내기 (서버 기기 전용)")
-  .addOption(new Option("--format <format>", "형식").choices(["csv", "json"]).default("csv"))
-  .option("--output <file>", "저장할 파일 (없으면 화면에 출력)")
-  .option("--include-removed", "제거한 지점도 포함")
+  .description(T.help.placeExport)
+  .addOption(new Option("--format <format>", T.help.format).choices(["csv", "json"]).default("csv"))
+  .option("--output <file>", T.help.output)
+  .option("--include-removed", T.help.includeRemoved)
   .action(
     (opts: { format: string; output?: string; includeRemoved?: boolean }, command: Command) => {
       const rt = runtime(command);
@@ -1137,20 +1076,20 @@ place
       const text = opts.format === "json" ? `${JSON.stringify(rows, null, 2)}\n` : toCsv(rows);
       if (!opts.output) return void process.stdout.write(text);
       writeFileSync(opts.output, text, "utf8");
-      console.log(`📤 지점 ${rows.length}곳을 내보냈어요: ${opts.output}`);
+      console.log(T.place.exported(rows.length, opts.output));
     },
   );
 place
   .command("load <file>")
-  .description("CSV·JSON 파일에서 지점 불러오기 (이미 있는 이름은 건너뜀)")
-  .option("--dry-run", "추가하지 않고 결과만 미리 보기")
+  .description(T.help.placeLoad)
+  .option("--dry-run", T.help.dryRun)
   .action(async (file: string, opts: { dryRun?: boolean }, command: Command) => {
     const rt = toolRuntime(command);
     let items: LoadItem[];
     try {
       items = loadItems(parsePlaceFile(readFileSync(file, "utf8")));
     } catch (e) {
-      throw new CliError(`파일을 읽지 못했어요: ${(e as Error).message}`);
+      throw new CliError(T.place.fileUnreadable((e as Error).message));
     }
     const listed = await rt.invoke("list_places", { limit: 500 });
     const existing = new Set(
@@ -1163,15 +1102,15 @@ place
     const failed: string[] = [];
     for (const it of items) {
       if (it.error) {
-        failed.push(`${it.line}번째 ${it.name || "(이름 없음)"}: ${it.error}`);
+        failed.push(T.place.loadLineError(it.line, it.name, it.error));
         continue;
       }
       if (it.removed) {
-        skipped.push(`${it.name} (제거된 지점)`);
+        skipped.push(T.place.loadRemoved(it.name));
         continue;
       }
       if (existing.has(it.name.replace(/\s+/g, "").toLowerCase())) {
-        skipped.push(`${it.name} (이미 있음)`);
+        skipped.push(T.place.loadExists(it.name));
         continue;
       }
       if (opts.dryRun) {
@@ -1182,94 +1121,85 @@ place
         const r = await rt.invoke("add_place", it.input!);
         if (r.status === "ok") added++;
       } catch (e) {
-        if (/이미 풀에 있는/.test((e as Error).message)) skipped.push(`${it.name} (이미 있음)`);
-        else failed.push(`${it.line}번째 ${it.name}: ${(e as Error).message}`);
+        if ((e as Error).message.includes(E.placeExistsMark))
+          skipped.push(T.place.loadExists(it.name));
+        else failed.push(T.place.loadLineError(it.line, it.name, (e as Error).message));
       }
       existing.add(it.name.replace(/\s+/g, "").toLowerCase());
     }
     if (rt.json)
       return console.log(JSON.stringify({ added, skipped, failed, dryRun: Boolean(opts.dryRun) }));
-    console.log(
-      `${opts.dryRun ? "🔍 미리 보기: " : "📥 "}${added}곳 ${opts.dryRun ? "추가 예정" : "추가"} · ${skipped.length}곳 건너뜀 · ${failed.length}곳 실패`,
-    );
-    for (const x of skipped) console.log(`  - 건너뜀: ${x}`);
+    console.log(T.place.loadSummary(Boolean(opts.dryRun), added, skipped.length, failed.length));
+    for (const x of skipped) console.log(T.place.loadSkipped(x));
     for (const x of failed) console.log(`  ⚠️  ${x}`);
     if (failed.length) process.exitCode = 1;
   });
 place
   .command("purge <place>")
-  .description(
-    "지점과 그 기록(방문, 피드백, 밴)을 영구 삭제 (관리자, 서버 기기 전용, 되돌릴 수 없음)",
-  )
+  .description(T.help.placePurge)
   .action(async (query: string, _o: unknown, command: Command) => {
     const rt = runtime(command);
-    if (rt.ctx.actor.role !== "admin") throw new CliError("관리자만 영구 삭제할 수 있어요.");
+    if (rt.ctx.actor.role !== "admin") throw new CliError(T.place.purgeAdminOnly);
     const placeId = await resolvePlace(rt, query, true);
     const row = rt.db.select().from(places).where(eq(places.id, placeId)).get()!;
     const n = purgeCounts(rt.db, placeId);
-    console.log(
-      `⚠️  '${row.name}'을(를) 영구 삭제해요. 방문 ${n.visits + n.memberVisits}건, 피드백 ${n.feedback}건, 밴 ${n.bans}건도 함께 지워지고 되돌릴 수 없어요.`,
-    );
-    if (!row.removedAt)
-      console.log(
-        "   기록을 남기려면 `jmc place remove`(복원 가능)를 쓰세요. 먼저 `jmc backup`을 권해요.",
-      );
+    console.log(T.place.purgeWarn(row.name, n.visits + n.memberVisits, n.feedback, n.bans));
+    if (!row.removedAt) console.log(T.place.purgeHint);
     if (!rt.yes) {
-      if (!interactive())
-        throw new CliError("확인이 필요해요. 계속하려면 --yes 옵션을 붙여 다시 실행하세요.", 2);
-      if ((await ask(`정말 지우려면 지점 이름(${row.name})을 입력하세요: `)) !== row.name) {
-        console.log("취소했어요.");
+      if (!interactive()) throw new CliError(T.needsYes, 2);
+      if ((await ask(T.place.purgeAsk(row.name))) !== row.name) {
+        console.log(T.cancelled);
         return;
       }
     }
     purgePlace(rt.db, rt.team.id, placeId);
-    console.log(`🗑️  영구 삭제했어요: ${row.name}`);
+    console.log(T.place.purged(row.name));
   });
 
 // ── bans ──────────────────────────────────────────────────────────────────────
-const ban = program.command("ban").description("기간 한정 숨김");
+const ban = program.command("ban").description(T.help.ban);
 toolCommand(ban, "add <place>", "ban_place", {
-  description: "지점 밴",
+  description: T.help.banAdd,
   omit: ["place_id"],
   build: placeArg,
 });
-toolCommand(ban, "list", "list_bans", { description: "밴 목록" });
+toolCommand(ban, "list", "list_bans", { description: T.help.banList });
 toolCommand(ban, "remove <place>", "unban_place", {
-  description: "밴 해제",
+  description: T.help.banRemove,
   omit: ["place_id"],
   build: placeArg,
 });
 
 // ── recommendation and today ──────────────────────────────────────────────────
-toolCommand(program, "rec", "recommend", { description: "즉석 추천 (오늘 카드는 바꾸지 않음)" });
-const today = program.command("today").description("오늘의 점심");
-toolCommand(today, "show", "get_today", { description: "오늘 상태 보기", isDefault: true });
-toolCommand(today, "open", "open_today", { description: "오늘의 추천 카드 만들기" });
-toolCommand(today, "reroll", "reroll_today", { description: "오늘 후보 다시 뽑기" });
+toolCommand(program, "rec", "recommend", { description: T.help.rec });
+const today = program.command("today").description(T.help.today);
+toolCommand(today, "show", "get_today", { description: T.help.todayShow, isDefault: true });
+toolCommand(today, "open", "open_today", { description: T.help.todayOpen });
+toolCommand(today, "reroll", "reroll_today", { description: T.help.todayReroll });
 toolCommand(program, "pick <place>", "confirm_choice", {
-  description: "오늘 갈 곳 확정 (다시 실행하면 변경)",
+  description: T.help.pick,
   omit: ["place_id"],
   build: placeArg,
 });
-toolCommand(program, "skip", "skip_today", { description: "오늘 팀 점심 패스" });
+toolCommand(program, "skip", "skip_today", { description: T.help.skip });
 toolCommand(program, "explain <place>", "explain_recommendation", {
-  description: "추천 확률과 점수 요소",
+  description: T.help.explain,
   omit: ["place_id"],
   build: placeArg,
 });
 
 // ── visits and feedback ───────────────────────────────────────────────────────
 toolCommand(program, "visit <place>", "report_visit", {
-  description: "어디 갔는지 기록·정정",
+  description: T.help.visit,
   omit: ["place_id"],
   build: placeArg,
 });
-const fb = program.command("feedback").description("피드백");
+const fb = program.command("feedback").description(T.help.feedback);
 toolCommand(fb, "add <place>", "submit_feedback", {
-  description: "피드백 남기기 (jmc feedback <지점> 으로도 가능)",
+  description: T.help.feedbackAdd,
   isDefault: true,
   omit: ["place_id", "aspects"],
-  extend: (c) => c.option("--tag <tags>", `태그: ${Object.keys(TAGS).join(", ")}`),
+  extend: (c) => c.option("--tag <tags>", T.help.tags(Object.keys(TAGS).join(", "))),
   build: async (rt, args, opts) => {
     const aspects = String(opts.tag ?? "")
       .split(",")
@@ -1277,32 +1207,31 @@ toolCommand(fb, "add <place>", "submit_feedback", {
       .filter(Boolean)
       .map((t) => {
         const a = tagToAspect(t);
-        if (!a)
-          throw new CliError(`알 수 없는 태그: ${t}\n사용 가능: ${Object.keys(TAGS).join(", ")}`);
+        if (!a) throw new CliError(T.unknownTag(t, Object.keys(TAGS).join(", ")));
         return a;
       });
     return { ...(aspects.length ? { aspects } : {}), ...(await placeArg(rt, args)) };
   },
 });
-toolCommand(fb, "list", "get_team_feedback", { description: "팀 피드백 요약" });
-toolCommand(fb, "pending", "get_pending_feedback", { description: "아직 피드백을 안 남긴 점심" });
+toolCommand(fb, "list", "get_team_feedback", { description: T.help.feedbackList });
+toolCommand(fb, "pending", "get_pending_feedback", { description: T.help.feedbackPending });
 toolCommand(fb, "decline", "decline_feedback", {
-  description: "그날 점심은 피드백 건너뛰기 (--date)",
+  description: T.help.feedbackDecline,
 });
-toolCommand(program, "history", "get_history", { description: "방문·피드백 기록" });
+toolCommand(program, "history", "get_history", { description: T.help.history });
 toolCommand(program, "stats", "get_stats", {
-  description: "통계",
+  description: T.help.stats,
   omit: ["place_id"],
-  extend: (c) => c.option("--place <place>", "scope=place 대상 지점"),
+  extend: (c) => c.option("--place <place>", T.help.statsPlace),
   build: async (rt, _args, opts) =>
     opts.place ? { scope: "place", place_id: await resolvePlace(rt, opts.place, true) } : {},
 });
 
 // ── settings ──────────────────────────────────────────────────────────────────
-const settings = program.command("settings").description("설정");
-toolCommand(settings, "show", "get_settings", { description: "설정 보기" });
+const settings = program.command("settings").description(T.help.settings);
+toolCommand(settings, "show", "get_settings", { description: T.help.settingsShow });
 toolCommand(settings, "set <key> <value>", "update_settings", {
-  description: "설정 바꾸기 (예: settings set lunch_time 12:00 --scope team)",
+  description: T.help.settingsSet,
   omit: ["patch"],
   build: (_rt, args) => ({
     patch: keyValueToPatch(args[0]!, parseSettingValue(args[0]!, args[1]!)),
@@ -1311,14 +1240,14 @@ toolCommand(settings, "set <key> <value>", "update_settings", {
 
 // ── history of changes ────────────────────────────────────────────────────────
 toolCommand(program, "undo [eventId]", "undo", {
-  description: "내 직전 변경(또는 지정한 이벤트) 되돌리기",
+  description: T.help.undo,
   omit: ["event_id"],
   build: (_rt, args) => (args[0] ? { event_id: Number(args[0]) } : {}),
 });
 program
   .command("log")
-  .description("변경 이벤트 로그")
-  .option("--limit <n>", "개수", Number, 20)
+  .description(T.help.log)
+  .option("--limit <n>", T.help.logLimit, Number, 20)
   .action((opts: { limit: number }, command: Command) => {
     const rt = runtime(command);
     const names = new Map(
@@ -1340,9 +1269,9 @@ program
           names.get(e.actorId) ?? e.actorId,
           e.tool,
           e.source,
-          e.undoneAt ? "되돌림" : e.undo ? "" : "-",
+          e.undoneAt ? T.log.undone : e.undo ? "" : "-",
         ]),
-        ["ID", "시각", "멤버", "도구", "출처", "상태"],
+        T.log.columns,
       ),
     );
   });
@@ -1350,17 +1279,17 @@ program
 // ── simulator (tuning, DESIGN.md 4.10) ───────────────────────────────────────
 program
   .command("simulate")
-  .description("가상 팀원으로 추천 알고리즘을 돌려 보고 지표 보기 (파라미터 튜닝용)")
-  .option("--days <n>", "근무일 수", Number, 60)
-  .option("--users <n>", "가상 팀원 수", Number, 4)
-  .option("--seed <n>", "난수 시드", Number, 1)
-  .option("--runs <n>", "시드를 바꿔 반복할 횟수 (지표는 평균)", Number, 3)
-  .option("--places <n>", "가상 지점 수", Number, 25)
-  .option("--count <n>", "하루 후보 수", Number, 3)
-  .option("--real-places", "이 PC의 팀 지점과 팀 알고리즘 설정으로 돌리기")
-  .option("--params <file>", "파라미터 덮어쓰기 (key: value 줄 또는 JSON)")
-  .option("--vary <key=v1,v2>", "한 파라미터를 여러 값으로 비교 (예: temperature=0.5,1,2)")
-  .option("--report <file>", "HTML 보고서 저장")
+  .description(T.help.simulate)
+  .option("--days <n>", T.help.simDays, Number, 60)
+  .option("--users <n>", T.help.simUsers, Number, 4)
+  .option("--seed <n>", T.help.simSeed, Number, 1)
+  .option("--runs <n>", T.help.simRuns, Number, 3)
+  .option("--places <n>", T.help.simPlaces, Number, 25)
+  .option("--count <n>", T.help.simCount, Number, 3)
+  .option("--real-places", T.help.simRealPlaces)
+  .option("--params <file>", T.help.simParams)
+  .option("--vary <key=v1,v2>", T.help.simVary)
+  .option("--report <file>", T.help.simReport)
   .action(
     (
       opts: {
@@ -1385,26 +1314,24 @@ program
         const input = buildScoreInput(rt.db, rt.team, todayIn(rt.team.timezone), []);
         realPlaces = input.places;
         base = { ...input.params };
-        if (input.places.length < 3) throw new CliError("팀 지점이 3곳 이상 있어야 해요.");
+        if (input.places.length < 3) throw new CliError(T.simulate.needPlaces);
       }
       try {
         if (opts.params) base = { ...base, ...parseParams(readFileSync(opts.params, "utf8")) };
       } catch (e) {
-        throw new CliError(`파라미터 파일을 읽지 못했어요: ${(e as Error).message}`);
+        throw new CliError(T.simulate.paramsUnreadable((e as Error).message));
       }
       const variants: { label: string; params: AlgoParams }[] = [];
       if (opts.vary) {
         const m = /^(\w+)=(.+)$/.exec(opts.vary);
         if (!m || !(m[1]! in DEFAULT_PARAMS))
-          throw new CliError(
-            `--vary는 파라미터=값,값 형태예요. 파라미터: ${Object.keys(DEFAULT_PARAMS).join(", ")}`,
-          );
+          throw new CliError(T.simulate.badVary(Object.keys(DEFAULT_PARAMS).join(", ")));
         for (const v of m[2]!.split(",")) {
           const n = Number(v);
-          if (!Number.isFinite(n)) throw new CliError(`숫자가 아니에요: ${v}`);
+          if (!Number.isFinite(n)) throw new CliError(T.simulate.notNumber(v));
           variants.push({ label: `${m[1]}=${n}`, params: { ...base, [m[1]!]: n } });
         }
-      } else variants.push({ label: "현재 설정", params: base });
+      } else variants.push({ label: T.simulate.current, params: base });
 
       const results = variants.map((v) => {
         const runs = Array.from({ length: Math.max(1, opts.runs) }, (_, i) =>
@@ -1430,7 +1357,14 @@ program
           ),
         );
       console.log(
-        `🧪 근무일 ${opts.days}일 · 팀원 ${opts.users}명 · 지점 ${realPlaces?.length ?? opts.places}곳${realPlaces ? "(실제)" : "(가상)"} · 시드 ${opts.seed}부터 ${Math.max(1, opts.runs)}회 평균`,
+        T.simulate.header(
+          opts.days,
+          opts.users,
+          realPlaces?.length ?? opts.places,
+          Boolean(realPlaces),
+          opts.seed,
+          Math.max(1, opts.runs),
+        ),
       );
       console.log(
         table(
@@ -1438,20 +1372,20 @@ program
             label,
             ...results.map((r) => formatMetric(k, r.metrics[k])),
           ]),
-          ["지표", ...results.map((r) => r.label)],
+          [T.simulate.metric, ...results.map((r) => r.label)],
         ),
       );
       if (opts.report) {
         writeFileSync(
           opts.report,
           htmlReport({
-            title: "JMC 시뮬레이션",
+            title: T.simulate.reportTitle,
             variants: results,
             sample: results[0]!.runs[0]!,
           }),
           "utf8",
         );
-        console.log(`📄 보고서: ${opts.report}`);
+        console.log(T.simulate.reportSaved(opts.report));
       }
     },
   );
@@ -1459,19 +1393,19 @@ program
 // ── tools (debugging, MCP parity) ─────────────────────────────────────────────
 program
   .command("tools")
-  .description("등록된 도구 목록 (--json이면 입력 스키마 포함)")
+  .description(T.help.tools)
   .action((_o: unknown, command: Command) => {
     if (globals(command).json) return console.log(JSON.stringify(registry.schemas(), null, 2));
     console.log(
       table(
         registry.list().map((t) => [t.name, t.effect, t.description.split(". ")[0]!]),
-        ["도구", "효과", "설명"],
+        T.toolColumns,
       ),
     );
   });
 program
   .command("tool <name> [input]")
-  .description("도구를 JSON 입력으로 직접 호출")
+  .description(T.help.tool)
   .action(async (name: string, input: string | undefined, _o: unknown, command: Command) => {
     const rt = toolRuntime(command);
     let parsed: Record<string, unknown> = {};
@@ -1479,7 +1413,7 @@ program
       try {
         parsed = JSON.parse(input);
       } catch {
-        throw new CliError("입력은 JSON이어야 해요.");
+        throw new CliError(T.toolInputJson);
       }
     }
     await execute(rt, name, parsed);
@@ -1492,7 +1426,7 @@ async function main() {
     await program.parseAsync(process.argv);
   } catch (err) {
     if (err instanceof ToolError || err instanceof RemoteError) {
-      console.error(`오류: ${err.message}`);
+      console.error(T.error(err.message));
       process.exitCode = 1;
     } else if (err instanceof CliError) {
       console.error(err.message);

@@ -1,6 +1,8 @@
 import { and, desc, eq, isNotNull, isNull, lt } from "drizzle-orm";
 import { z } from "zod";
 import { newToken } from "../domain/ids";
+import { errors as E } from "../messages/errors";
+import { summaries } from "../messages/tools";
 import { confirmTokens, events } from "../store/schema";
 import {
   defineTool,
@@ -54,7 +56,7 @@ export class ToolRegistry {
 
   get(name: string): ToolDef<any> {
     const def = this.tools.get(name);
-    if (!def) throw new ToolError("not_found", `알 수 없는 도구: ${name}`);
+    if (!def) throw new ToolError("not_found", E.unknownTool(name));
     return def;
   }
 
@@ -72,7 +74,7 @@ export class ToolRegistry {
     const def = this.get(name);
     const input = this.parse(def, rawInput);
     if (def.role === "admin" && ctx.actor.role !== "admin") {
-      throw new ToolError("forbidden", `'${name}'은(는) 관리자만 실행할 수 있어요.`);
+      throw new ToolError("forbidden", E.adminOnlyTool(name));
     }
     const needsConfirm =
       typeof def.confirm === "function"
@@ -127,7 +129,7 @@ export class ToolRegistry {
   private requestConfirmation(def: ToolDef<any>, input: unknown, ctx: ToolContext): InvokeResult {
     const token = newToken();
     const expiresAt = new Date(ctx.now.getTime() + CONFIRM_TTL_MS);
-    const summary = def.summarize?.(input, ctx) ?? `${def.name} 실행`;
+    const summary = def.summarize?.(input, ctx) ?? summaries.fallback(def.name);
     ctx.db.delete(confirmTokens).where(lt(confirmTokens.expiresAt, ctx.now)).run();
     ctx.db
       .insert(confirmTokens)
@@ -155,11 +157,11 @@ export class ToolRegistry {
       handler: async (ctx, { token }) => {
         const row = ctx.db.select().from(confirmTokens).where(eq(confirmTokens.token, token)).get();
         if (!row || row.actorId !== ctx.actor.memberId || row.teamId !== ctx.actor.teamId) {
-          throw new ToolError("not_found", "확인 토큰이 없거나 다른 사용자의 토큰이에요.");
+          throw new ToolError("not_found", E.confirmTokenInvalid);
         }
         ctx.db.delete(confirmTokens).where(eq(confirmTokens.token, token)).run();
         if (row.expiresAt.getTime() < ctx.now.getTime()) {
-          throw new ToolError("conflict", "확인 시간이 지났어요. 다시 요청해 주세요.");
+          throw new ToolError("conflict", E.confirmExpired);
         }
         const res = await this.execute(this.get(row.tool), row.input, ctx);
         return ok({ tool: row.tool, summary: row.summary, ...res });
@@ -191,12 +193,12 @@ export class ToolRegistry {
                 .orderBy(desc(events.id))
                 .limit(1)
                 .get();
-        if (!row) throw new ToolError("not_found", "되돌릴 변경이 없어요.");
+        if (!row) throw new ToolError("not_found", E.nothingToUndo);
         if (row.actorId !== ctx.actor.memberId && ctx.actor.role !== "admin") {
-          throw new ToolError("forbidden", "다른 사람의 변경은 관리자만 되돌릴 수 있어요.");
+          throw new ToolError("forbidden", E.undoOthersAdminOnly);
         }
         const def = this.get(row.tool);
-        if (!def.undo) throw new ToolError("conflict", `'${row.tool}'은(는) 되돌릴 수 없어요.`);
+        if (!def.undo) throw new ToolError("conflict", E.notUndoable(row.tool));
         ctx.db.transaction(() => {
           def.undo!(ctx, row.undo);
           ctx.db.update(events).set({ undoneAt: ctx.now }).where(eq(events.id, row.id)).run();

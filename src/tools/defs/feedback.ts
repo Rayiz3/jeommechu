@@ -3,6 +3,7 @@ import { z } from "zod";
 import { addDays, type DateStr } from "../../core";
 import { aspectLabel, aspectSchema } from "../../domain/aspects";
 import { newId } from "../../domain/ids";
+import { errors as E } from "../../messages/errors";
 import {
   declineFeedback,
   isPending,
@@ -62,8 +63,7 @@ export const reportVisitTool = defineTool({
     const team = getTeam(ctx);
     const place = requirePlace(ctx, input.place_id);
     const date = resolveDate(ctx, input.date, team);
-    if (date > today(ctx, team))
-      throw new ToolError("invalid_input", "미래 날짜의 방문은 기록할 수 없어요.");
+    if (date > today(ctx, team)) throw new ToolError("invalid_input", E.futureVisit);
     if (input.member) {
       const who = lookupMember(ctx, input.member);
       const previous = setMemberVisit(ctx.db, {
@@ -151,15 +151,14 @@ export const submitFeedbackTool = defineTool({
       note: z.string().max(500).optional(),
     })
     .refine((v) => v.rating !== undefined || (v.aspects?.length ?? 0) > 0 || v.note, {
-      message: "rating, aspects, note 중 하나는 필요해요.",
+      message: E.feedbackNeedsContent,
     }),
   effect: "write",
   handler: (ctx, input) => {
     const team = getTeam(ctx);
     const place = requirePlace(ctx, input.place_id);
     const date = resolveDate(ctx, input.date, team);
-    if (date > today(ctx, team))
-      throw new ToolError("invalid_input", "미래 날짜에는 피드백을 남길 수 없어요.");
+    if (date > today(ctx, team)) throw new ToolError("invalid_input", E.futureFeedback);
 
     return ctx.db.transaction(() => {
       const previous =

@@ -17,6 +17,7 @@ import type {
 } from "@modelcontextprotocol/sdk/shared/auth.js";
 import { and, eq, isNull } from "drizzle-orm";
 import type { Request, Response } from "express";
+import { mcp as W } from "../../messages/mcp";
 import {
   getClient,
   issueGrant,
@@ -29,6 +30,8 @@ import {
 import { verifyToken } from "../../services/tokens";
 import type { DB } from "../../store/db";
 import { type Member, members } from "../../store/schema";
+
+const P = W.page;
 
 /**
  * JMC as an OAuth 2.1 authorization server for MCP connectors (claude.ai, ChatGPT). The SDK's
@@ -205,17 +208,13 @@ export class JmcOAuthProvider implements OAuthServerProvider {
 
   async authorize(client: OAuthClientInformationFull, params: AuthorizationParams, res: Response) {
     if (params.resource && !sameResource(params.resource.href, this.resource.href))
-      throw new InvalidTargetError(`이 서버의 리소스는 ${this.resource.href}예요.`);
+      throw new InvalidTargetError(W.oauth.wrongResource(this.resource.href));
     // registered before the allow-list changed: do not send anyone there
     if (!redirectAllowed(params.redirectUri, this.redirectHosts)) {
       res
         .status(400)
         .type("html")
-        .send(
-          messagePage(
-            `${hostOf(params.redirectUri)}(으)로 돌아가는 앱은 이 서버에서 허용하지 않아요. 서버 관리자에게 문의해 주세요.`,
-          ),
-        );
+        .send(messagePage(W.oauth.hostNotAllowed(hostOf(params.redirectUri))));
       return;
     }
     this.prune();
@@ -237,10 +236,7 @@ export class JmcOAuthProvider implements OAuthServerProvider {
   }
 
   private expired(res: Response): void {
-    res
-      .status(400)
-      .type("html")
-      .send(messagePage("요청이 만료됐어요. 앱에서 연결을 처음부터 다시 시작해 주세요."));
+    res.status(400).type("html").send(messagePage(W.oauth.requestExpired));
   }
 
   /** Signed in: hand the app an authorization code. */
@@ -293,21 +289,16 @@ export class JmcOAuthProvider implements OAuthServerProvider {
         .type("html")
         .send(this.page(state.requestId, login.client, login.params.redirectUri, msg));
     };
-    if (req.query.error || !req.query.code)
-      return retry("Slack 로그인을 취소했거나 실패했어요. 다시 시도하거나 코드로 로그인해 주세요.");
+    if (req.query.error || !req.query.code) return retry(W.oauth.slackCancelled);
 
     const slackUserId = await this.slackUser(String(req.query.code), state.nonce);
-    if (!slackUserId)
-      return retry("Slack에서 로그인 정보를 확인하지 못했어요. 다시 시도해 주세요.");
+    if (!slackUserId) return retry(W.oauth.slackUnverified);
     const member = this.db
       .select()
       .from(members)
       .where(and(eq(members.slackUserId, slackUserId), isNull(members.deactivatedAt)))
       .get();
-    if (!member)
-      return retry(
-        "이 Slack 계정과 연결된 JMC 멤버가 없어요. 팀 채널에서 /jmc 명령이나 카드 버튼을 한 번 써서 계정을 연결한 뒤 다시 시도하거나, /jmc login 코드로 로그인해 주세요.",
-      );
+    if (!member) return retry(W.oauth.slackNoMember);
     this.finish(state.requestId, login, member, res);
   }
 
@@ -364,14 +355,7 @@ export class JmcOAuthProvider implements OAuthServerProvider {
       res
         .status(400)
         .type("html")
-        .send(
-          this.page(
-            String(body.request),
-            client,
-            params.redirectUri,
-            "코드가 맞지 않거나 만료됐어요. Slack에서 /jmc login으로 새 코드를 받아 주세요.",
-          ),
-        );
+        .send(this.page(String(body.request), client, params.redirectUri, W.oauth.badCode));
       return;
     }
     this.finish(String(body.request), login, member, res);
@@ -380,7 +364,7 @@ export class JmcOAuthProvider implements OAuthServerProvider {
   private code(client: OAuthClientInformationFull, code: string): AuthCode {
     const c = this.codes.get(code);
     if (!c || c.clientId !== client.client_id || c.expires < Date.now())
-      throw new InvalidGrantError("인가 코드가 유효하지 않아요.");
+      throw new InvalidGrantError(W.oauth.badGrant);
     return c;
   }
 
@@ -398,14 +382,14 @@ export class JmcOAuthProvider implements OAuthServerProvider {
     const c = this.code(client, authorizationCode);
     this.codes.delete(authorizationCode);
     if (redirectUri && redirectUri !== c.params.redirectUri)
-      throw new InvalidGrantError("redirect_uri가 인가 요청과 달라요.");
+      throw new InvalidGrantError(W.oauth.redirectMismatch);
     if (resource && !sameResource(resource.href, this.resource.href))
-      throw new InvalidTargetError(`이 서버의 리소스는 ${this.resource.href}예요.`);
+      throw new InvalidTargetError(W.oauth.wrongResource(this.resource.href));
     const member = this.db.select().from(members).where(eq(members.id, c.memberId)).get();
-    if (!member || member.deactivatedAt) throw new InvalidGrantError("팀에서 빠진 멤버예요.");
+    if (!member || member.deactivatedAt) throw new InvalidGrantError(W.oauth.memberRemoved);
     return issueGrant(this.db, member, {
       clientId: client.client_id,
-      clientName: client.client_name ?? "OAuth 앱",
+      clientName: client.client_name ?? W.oauth.unnamedClient,
       scope: c.params.scopes?.join(" ") || null,
       resource: this.resource.href,
       now: this.now(),
@@ -417,8 +401,7 @@ export class JmcOAuthProvider implements OAuthServerProvider {
     refreshToken: string,
   ): Promise<OAuthTokens> {
     const tokens = refreshGrant(this.db, client.client_id, refreshToken, this.now());
-    if (!tokens)
-      throw new InvalidGrantError("refresh token이 유효하지 않아요. 다시 연결해 주세요.");
+    if (!tokens) throw new InvalidGrantError(W.oauth.badRefresh);
     return tokens;
   }
 
@@ -457,7 +440,7 @@ input{width:100%;box-sizing:border-box;font-size:20px;letter-spacing:2px;padding
 .or{text-align:center;color:#999;font-size:13px;margin:12px 0 4px}.err{color:#b3261e;font-size:14px}code{background:#f3f3ef;padding:1px 4px;border-radius:4px}`;
 
 function page(body: string): string {
-  return `<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>JMC 연결</title><style>${STYLE}</style></head><body><main>${body}</main></body></html>`;
+  return `<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(P.title)}</title><style>${STYLE}</style></head><body><main>${body}</main></body></html>`;
 }
 
 function messagePage(text: string): string {
@@ -471,18 +454,18 @@ function loginPage(o: {
   slack: boolean;
   error?: string;
 }): string {
-  const name = o.client.client_name ?? "이름 없는 앱";
+  const name = o.client.client_name ?? P.unnamedApp;
   const host = hostOf(o.redirectUri);
   const slack = o.slack
-    ? `<a class="slack" href="/oauth/slack?request=${encodeURIComponent(o.id)}">Slack으로 로그인</a><p class="or">또는 코드로 로그인</p>`
+    ? `<a class="slack" href="/oauth/slack?request=${encodeURIComponent(o.id)}">${esc(P.slackButton)}</a><p class="or">${esc(P.or)}</p>`
     : "";
-  return page(`<h1>🍚 JMC에 연결</h1>
-<div class="app"><b>${esc(name)}</b>이(가) 내 JMC 계정으로 점심 추천·피드백 도구를 쓰려고 해요.<br><span class="muted">연결 후 이동할 곳: <b>${esc(host)}</b></span></div>
+  return page(`<h1>${esc(P.heading)}</h1>
+<div class="app">${P.request(esc(name), esc(host))}</div>
 ${o.error ? `<p class="err">${esc(o.error)}</p>` : ""}${slack}
-<p class="muted">Slack에서 <code>/jmc login</code>을 입력해 받은 코드(또는 개인 토큰)를 넣어 주세요. 직접 연결을 시작한 게 아니라면 진행하지 마세요.</p>
+<p class="muted">${P.howTo}</p>
 <form method="post" action="/oauth/login" autocomplete="off">
 <input type="hidden" name="request" value="${esc(o.id)}">
 <input name="code" placeholder="ABCD-1234" autofocus required>
-<div class="row"><button class="no" name="action" value="deny" formnovalidate>거부</button><button class="ok" name="action" value="approve">연결</button></div>
+<div class="row"><button class="no" name="action" value="deny" formnovalidate>${esc(P.deny)}</button><button class="ok" name="action" value="approve">${esc(P.approve)}</button></div>
 </form>`);
 }

@@ -9,13 +9,15 @@ import {
   resolveTeamSettings,
   teamSettingsSchema,
 } from "../../domain/settings";
+import { errors as E } from "../../messages/errors";
+import { summaries } from "../../messages/tools";
 import { members, teams } from "../../store/schema";
 import { getTeam } from "../helpers";
 import { defineTool, ok, ToolError } from "../types";
 
 function currentMember(ctx: Parameters<typeof getTeam>[0]) {
   const m = ctx.db.select().from(members).where(eq(members.id, ctx.actor.memberId)).get();
-  if (!m) throw new ToolError("not_found", "멤버를 찾을 수 없어요.");
+  if (!m) throw new ToolError("not_found", E.memberMissing);
   return m;
 }
 
@@ -55,11 +57,10 @@ export const updateSettingsTool = defineTool({
   }),
   effect: "write",
   confirm: (input) => input.scope === "team",
-  summarize: (input) => `팀 설정을 바꿔요: ${JSON.stringify(input.patch)}`,
+  summarize: (input) => summaries.teamSettings(JSON.stringify(input.patch)),
   handler: (ctx, input) => {
     if (input.scope === "team") {
-      if (ctx.actor.role !== "admin")
-        throw new ToolError("forbidden", "팀 설정은 관리자만 바꿀 수 있어요.");
+      if (ctx.actor.role !== "admin") throw new ToolError("forbidden", E.teamSettingsAdminOnly);
       const team = getTeam(ctx);
       const next = mergeSettings(team.settings, input.patch);
       const parsed = teamSettingsSchema.safeParse(next);

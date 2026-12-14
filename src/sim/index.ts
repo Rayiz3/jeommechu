@@ -14,6 +14,11 @@ import {
   recommend,
   weightedIndex,
 } from "../core";
+import { cli } from "../messages/cli";
+import { errors as E } from "../messages/errors";
+
+const M = cli.simulate.metrics;
+const R = cli.simulate.report;
 
 /**
  * Simulator for tuning algorithm parameters (DESIGN.md 4.10). Virtual members with hidden tastes
@@ -317,18 +322,16 @@ export function parseParams(text: string): Partial<AlgoParams> {
           .filter(Boolean)
           .map((l) => {
             const m = /^([A-Za-z]\w*)\s*[:=]\s*(.+)$/.exec(l);
-            if (!m) throw new Error(`알아볼 수 없는 줄: ${l}`);
+            if (!m) throw new Error(E.paramsBadLine(l));
             return [m[1]!, m[2]!.trim()];
           }),
       );
   const out: Partial<AlgoParams> = {};
   for (const [k, v] of Object.entries(raw)) {
     if (!(k in DEFAULT_PARAMS))
-      throw new Error(
-        `알 수 없는 파라미터: ${k} (가능: ${Object.keys(DEFAULT_PARAMS).join(", ")})`,
-      );
+      throw new Error(E.paramsUnknown(k, Object.keys(DEFAULT_PARAMS).join(", ")));
     const n = Number(v);
-    if (!Number.isFinite(n)) throw new Error(`${k}의 값이 숫자가 아니에요: ${v}`);
+    if (!Number.isFinite(n)) throw new Error(E.paramsNotNumber(k, String(v)));
     (out as Record<string, number>)[k] = n;
   }
   return out;
@@ -338,17 +341,17 @@ const esc = (s: string) =>
   s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 
 export const METRIC_LABELS: [keyof SimMetrics, string, (v: number) => string][] = [
-  ["revisitMedian", "같은 지점 재방문 간격 (중앙값, 일)", (v) => v.toFixed(1)],
-  ["revisitP10", "재방문 간격 하위 10% (일)", (v) => v.toFixed(1)],
-  ["revisitMin", "가장 짧은 재방문 간격 (일)", (v) => v.toFixed(1)],
-  ["maxGenreStreak", "같은 장르 최장 연속", (v) => v.toFixed(1)],
-  ["sameGenreRate", "전날과 같은 장르 비율", (v) => `${(v * 100).toFixed(0)}%`],
-  ["coverage", "커버리지 (한 번이라도 추천된 지점)", (v) => `${(v * 100).toFixed(0)}%`],
-  ["top5Share", "상위 5곳 점유율", (v) => `${(v * 100).toFixed(0)}%`],
-  ["distinctVisited", "가 본 지점 수", (v) => v.toFixed(1)],
-  ["exploreRate", "탐험 슬롯이 있던 날", (v) => `${(v * 100).toFixed(0)}%`],
-  ["satisfaction", "만족도 (가상 효용, 높을수록 좋음)", (v) => v.toFixed(2)],
-  ["bestPossible", "그날 최고 지점의 효용 (참고)", (v) => v.toFixed(2)],
+  ["revisitMedian", M.revisitMedian, (v) => v.toFixed(1)],
+  ["revisitP10", M.revisitP10, (v) => v.toFixed(1)],
+  ["revisitMin", M.revisitMin, (v) => v.toFixed(1)],
+  ["maxGenreStreak", M.maxGenreStreak, (v) => v.toFixed(1)],
+  ["sameGenreRate", M.sameGenreRate, (v) => `${(v * 100).toFixed(0)}%`],
+  ["coverage", M.coverage, (v) => `${(v * 100).toFixed(0)}%`],
+  ["top5Share", M.top5Share, (v) => `${(v * 100).toFixed(0)}%`],
+  ["distinctVisited", M.distinctVisited, (v) => v.toFixed(1)],
+  ["exploreRate", M.exploreRate, (v) => `${(v * 100).toFixed(0)}%`],
+  ["satisfaction", M.satisfaction, (v) => v.toFixed(2)],
+  ["bestPossible", M.bestPossible, (v) => v.toFixed(2)],
 ];
 
 export function formatMetric(k: keyof SimMetrics, v: number | null): string {
@@ -362,7 +365,7 @@ export function htmlReport(o: {
   variants: { label: string; metrics: SimMetrics }[];
   sample: SimResult;
 }): string {
-  const head = `<tr><th>지표</th>${o.variants.map((v) => `<th>${esc(v.label)}</th>`).join("")}</tr>`;
+  const head = `<tr><th>${esc(R.metric)}</th>${o.variants.map((v) => `<th>${esc(v.label)}</th>`).join("")}</tr>`;
   const rows = METRIC_LABELS.map(
     ([k, label]) =>
       `<tr><td>${esc(label)}</td>${o.variants.map((v) => `<td>${formatMetric(k, v.metrics[k])}</td>`).join("")}</tr>`,
@@ -371,11 +374,11 @@ export function htmlReport(o: {
   const timeline = o.sample.timeline
     .map(
       (d) =>
-        `<tr><td>${d.date}</td><td>${esc(names.get(d.chosen)?.name ?? d.chosen)}</td><td>${esc(d.genre)}</td><td>${d.explore ? "탐험" : ""}</td><td>${d.participants}</td><td>${d.satisfaction.toFixed(2)}</td></tr>`,
+        `<tr><td>${d.date}</td><td>${esc(names.get(d.chosen)?.name ?? d.chosen)}</td><td>${esc(d.genre)}</td><td>${d.explore ? esc(R.explore) : ""}</td><td>${d.participants}</td><td>${d.satisfaction.toFixed(2)}</td></tr>`,
     )
     .join("");
   return `<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><title>${esc(o.title)}</title>
 <style>body{font-family:system-ui,"Malgun Gothic",sans-serif;margin:24px;color:#222}table{border-collapse:collapse;margin:12px 0}td,th{border:1px solid #ddd;padding:4px 10px;text-align:right}td:first-child,th:first-child{text-align:left}th{background:#f4f4f0}</style>
-</head><body><h1>${esc(o.title)}</h1><h2>지표</h2><table>${head}${rows}</table>
-<h2>첫 실행의 점심 기록 (${esc(o.variants[0]!.label)})</h2><table><tr><th>날짜</th><th>지점</th><th>장르</th><th>슬롯</th><th>참여</th><th>만족도</th></tr>${timeline}</table></body></html>`;
+</head><body><h1>${esc(o.title)}</h1><h2>${esc(R.metric)}</h2><table>${head}${rows}</table>
+<h2>${esc(R.timeline(o.variants[0]!.label))}</h2><table><tr>${R.columns.map((c) => `<th>${esc(c)}</th>`).join("")}</tr>${timeline}</table></body></html>`;
 }

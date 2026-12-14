@@ -3,6 +3,10 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { dirname, join } from "node:path";
 import { Entry } from "@napi-rs/keyring";
 import { configPath, jmcHome, loadConfig, saveConfig } from "./config";
+import { cli } from "./messages/cli";
+import { errors as E } from "./messages/errors";
+
+const K = cli.keys;
 
 /**
  * Program settings and secrets (DESIGN.md 12.3).
@@ -28,15 +32,11 @@ export function parsePublicUrl(raw: string): URL {
   try {
     url = new URL(raw);
   } catch {
-    throw new Error(`공개 주소가 URL이 아니에요: ${raw}`);
+    throw new Error(E.publicUrlInvalid(raw));
   }
-  if (url.pathname !== "/" || url.search || url.hash)
-    throw new Error(
-      "공개 주소는 경로 없이 https://도메인 형태여야 해요 (예: https://jmc.example.com).",
-    );
+  if (url.pathname !== "/" || url.search || url.hash) throw new Error(E.publicUrlPath);
   const local = url.hostname === "localhost" || url.hostname === "127.0.0.1";
-  if (url.protocol !== "https:" && !local)
-    throw new Error("공개 주소는 https여야 해요. claude.ai와 ChatGPT는 https만 연결해요.");
+  if (url.protocol !== "https:" && !local) throw new Error(E.publicUrlHttps);
   return url;
 }
 
@@ -45,65 +45,65 @@ export const KEYS: readonly KeyDef[] = [
     key: "llm.provider",
     env: "JMC_LLM_PROVIDER",
     secret: false,
-    description: "LLM 공급자",
+    description: K["llm.provider"],
     choices: ["anthropic", "openai", "ollama", "none"],
   },
-  { key: "llm.model", env: "JMC_LLM_MODEL", secret: false, description: "LLM 모델 이름" },
+  { key: "llm.model", env: "JMC_LLM_MODEL", secret: false, description: K["llm.model"] },
   {
     key: "llm.two_stage",
     env: "JMC_LLM_TWO_STAGE",
     secret: false,
-    description: "2단계 파싱 (auto면 Ollama에서만)",
+    description: K["llm.two_stage"],
     choices: ["auto", "on", "off"],
   },
   {
     key: "anthropic.api_key",
     env: "ANTHROPIC_API_KEY",
     secret: true,
-    description: "Anthropic API 키",
+    description: K["anthropic.api_key"],
   },
-  { key: "openai.api_key", env: "OPENAI_API_KEY", secret: true, description: "OpenAI API 키" },
+  { key: "openai.api_key", env: "OPENAI_API_KEY", secret: true, description: K["openai.api_key"] },
   {
     key: "ollama.host",
     env: "OLLAMA_HOST",
     secret: false,
-    description: "Ollama 주소 (기본 http://localhost:11434)",
+    description: K["ollama.host"],
   },
   {
     key: "ollama.num_ctx",
     env: "JMC_OLLAMA_NUM_CTX",
     secret: false,
-    description: "Ollama 컨텍스트 길이 (기본 8192)",
+    description: K["ollama.num_ctx"],
   },
   {
     key: "ollama.keep_alive",
     env: "JMC_OLLAMA_KEEP_ALIVE",
     secret: false,
-    description: "Ollama 모델 유지 시간 (기본 5m)",
+    description: K["ollama.keep_alive"],
   },
   {
     key: "kakao.api_key",
     env: "KAKAO_REST_API_KEY",
     secret: true,
-    description: "카카오 REST API 키",
+    description: K["kakao.api_key"],
   },
   {
     key: "slack.bot_token",
     env: "SLACK_BOT_TOKEN",
     secret: true,
-    description: "Slack 봇 토큰 (xoxb-)",
+    description: K["slack.bot_token"],
   },
   {
     key: "slack.app_token",
     env: "SLACK_APP_TOKEN",
     secret: true,
-    description: "Slack 앱 토큰 (xapp-)",
+    description: K["slack.app_token"],
   },
   {
     key: "server.public_url",
     env: "JMC_PUBLIC_URL",
     secret: false,
-    description: "외부에서 접속하는 주소 (OAuth 커넥터용, 예: https://jmc.example.com)",
+    description: K["server.public_url"],
     validate: (v) => {
       parsePublicUrl(v);
     },
@@ -112,47 +112,41 @@ export const KEYS: readonly KeyDef[] = [
     key: "server.oauth_redirect_hosts",
     env: "JMC_OAUTH_REDIRECT_HOSTS",
     secret: false,
-    description:
-      "OAuth 앱이 돌아갈 수 있는 호스트, 쉼표로 구분 (기본: claude.ai, claude.com, chatgpt.com, openai.com, localhost. *면 모두)",
+    description: K["server.oauth_redirect_hosts"],
   },
   {
     key: "slack.client_id",
     env: "SLACK_CLIENT_ID",
     secret: false,
-    description: "Slack 앱 Client ID (OAuth 연결 화면의 'Slack으로 로그인')",
+    description: K["slack.client_id"],
   },
   {
     key: "slack.client_secret",
     env: "SLACK_CLIENT_SECRET",
     secret: true,
-    description: "Slack 앱 Client Secret ('Slack으로 로그인')",
+    description: K["slack.client_secret"],
   },
   {
     key: "remote.server",
     env: "JMC_SERVER",
     secret: false,
-    description:
-      "원격 JMC 서버 주소. 정하면 CLI 명령을 그 서버로 보냄 (예: https://jmc.example.com)",
+    description: K["remote.server"],
     validate: (v) => {
       const u = new URL(v);
-      if (u.protocol !== "https:" && u.protocol !== "http:")
-        throw new Error("http(s) 주소여야 해요.");
+      if (u.protocol !== "https:" && u.protocol !== "http:") throw new Error(E.httpUrl);
     },
   },
   {
     key: "remote.token",
     env: "JMC_TOKEN",
     secret: true,
-    description: "원격 서버용 개인 토큰 (jmc_…, Slack /jmc token으로 발급)",
+    description: K["remote.token"],
   },
 ];
 
 export function keyDef(key: string): KeyDef {
   const def = KEYS.find((k) => k.key === key);
-  if (!def)
-    throw new Error(
-      `알 수 없는 설정 키예요: ${key}\n가능한 키: ${KEYS.map((k) => k.key).join(", ")}`,
-    );
+  if (!def) throw new Error(E.unknownKey(key, KEYS.map((k) => k.key).join(", ")));
   return def;
 }
 
@@ -262,7 +256,7 @@ export class Settings {
   set(key: string, value: string): ValueSource {
     const def = keyDef(key);
     if (def.choices && !def.choices.includes(value))
-      throw new Error(`${key}는 ${def.choices.join(" | ")} 중 하나예요.`);
+      throw new Error(E.badChoice(key, def.choices.join(" | ")));
     def.validate?.(value);
     if (def.secret) {
       this.secrets.set(key, value);

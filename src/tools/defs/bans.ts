@@ -2,6 +2,7 @@ import { and, eq, gt, isNull, or } from "drizzle-orm";
 import { z } from "zod";
 import { addDays } from "../../core";
 import { newId } from "../../domain/ids";
+import { errors as E } from "../../messages/errors";
 import { teamMembers } from "../../services/members";
 import { placesByIds } from "../../services/places";
 import { type Ban, bans } from "../../store/schema";
@@ -60,8 +61,7 @@ export const unbanPlaceTool = defineTool({
       or(isNull(bans.memberId), eq(bans.memberId, ctx.actor.memberId)),
     );
     const rows = ctx.db.select().from(bans).where(where).all();
-    if (rows.length === 0)
-      throw new ToolError("not_found", `밴 중인 지점이 아니에요: ${place.name}`);
+    if (rows.length === 0) throw new ToolError("not_found", E.notBanned(place.name));
     ctx.db.delete(bans).where(where).run();
     return ok({ place: placeView(place, team), lifted: rows.length }, { rows });
   },

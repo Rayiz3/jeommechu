@@ -1,5 +1,13 @@
 import type { ExcludeReason, ReasonCode } from "../core";
 
+/** Small texts shared by every channel. See ./index.ts. */
+export const common = {
+  /** An empty table. */
+  none: "(없음)",
+} as const;
+
+// ── recommendation reasons, prices and distances (CLI and Slack) ──────────────
+
 /** Korean text for recommendation reasons, shared by CLI and Slack. */
 export function reasonText(r: ReasonCode): string {
   switch (r.code) {

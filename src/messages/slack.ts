@@ -1,13 +1,8 @@
 /**
- * Every text the Slack bot shows to people, in one place (DESIGN.md 5.6).
- *
- * Edit the wording here; the code in service.ts and blocks.ts only fills in the values.
- * - Plain strings are shown as is. Functions take the values to fill in (names come already escaped).
- * - Slack mrkdwn: *bold*, _italic_, `code`. Keep emoji at the start where they are.
- * - Not here: tool results shared with the CLI and MCP (src/adapters/format.ts),
- *   card reasons (src/domain/reasons.ts), genre and tag labels (src/domain/genres.ts, aspects.ts).
+ * Slack: everything the bot shows in Slack (DESIGN.md 5.6). See ./index.ts for how to edit.
+ * Functions take the values to fill in; names come already escaped for Slack mrkdwn.
  */
-export const M = {
+export const slack = {
   // ── help ────────────────────────────────────────────────────────────────────
   help: [
     "*JMC 사용법*",
@@ -21,33 +16,33 @@ export const M = {
 
   // ── lunch card ──────────────────────────────────────────────────────────────
   card: {
-    header: (date: string) => `🍚 오늘의 JMC (${date})`,
-    pick: "여기로",
-    picked: "확정됨",
+    header: (date: string) => `🍴식사시간이에요🍴 오늘은 여기 어떤가요?`,
+    pick: "결정",
+    picked: "결정됨",
     confirmed: (by: string | null, name: string, inList: boolean) =>
-      `✅ ${by ? `${by}님이 ` : ""}*${name}*(으)로 확정했어요${inList ? "" : " (목록 밖)"}`,
+      `${by ? `${by}님이 ` : ""}*${name}*(으)로 확정했어요${inList ? "" : " (목록 밖)"}`,
     skipped: (names: string) => `🙅 오늘 패스: ${names}`,
     feedbackCount: (n: number) => `💬 피드백 ${n}명`,
     feedbackAverage: (avg: string) => `평균 ★${avg}`,
     reroll: "🔄 다시 뽑기",
     skip: "🙅 오늘 패스",
-    hint: "스레드에 `2번`, `오늘은 국밥 감`, `중식 말고 다시`처럼 답장해도 돼요.",
+    hint: "※ 스레드에 `2번`, `오늘은 국밥 감`, `중식 말고 다시`처럼 답장해도 돼요.",
     /** Notification text (push, previews). */
-    notifyConfirmed: (name: string) => `🍚 오늘은 ${name}(으)로 확정했어요`,
-    notifyCandidates: (names: string) => `🍚 오늘의 JMC: ${names}`,
+    notifyConfirmed: (name: string) => `🍴 오늘은 ${name}(으)로 확정했어요`,
+    notifyCandidates: (names: string) => `🍴 오늘의 JMC: ${names}`,
     empty:
-      "🍚 오늘은 추천할 수 있는 지점이 없어요. 지점을 추가하거나 밴·거리 조건을 확인해 주세요.",
+      "🪾 오늘은 추천할 수 있는 지점이 없어요. 지점을 추가하거나 밴·거리 조건을 확인해 주세요.",
     rerolled: "🔄 다시 뽑았어요. 카드를 고쳤어요.",
   },
 
   // ── feedback DM ─────────────────────────────────────────────────────────────
   feedback: {
-    question: (name: string) => `오늘 *${name}* 가셨나요?`,
-    questionAfterVisit: (name: string) => `📍 *${name}* 방문으로 기록했어요. 어땠어요?`,
-    questionShort: (name: string) => `*${name}* 어땠어요?`,
+    question: (name: string) => `오늘 *${name}*에 가셨나요?`,
+    questionAfterVisit: (name: string) => `📍 *${name}*, 어땠나요? 후기를 알려주세요.`,
+    questionShort: (name: string) => `*${name}*, 어땠나요?`,
     formHint: "별점과 태그를 고르고 *보내기*를 눌러 주세요. 안 해도 괜찮아요.",
     /** Notification text of the form. */
-    notify: (name: string) => `${name} 어땠어요?`,
+    notify: (name: string) => `${name}, 어땠나요?`,
     submit: "보내기",
     otherPlace: "다른 곳 갔어요",
     otherPlaceShort: "다른 곳",

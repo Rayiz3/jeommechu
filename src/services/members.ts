@@ -1,5 +1,6 @@
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { newId } from "../domain/ids";
+import { errors as E } from "../messages/errors";
 import type { DB } from "../store/db";
 import {
   bans,
@@ -129,9 +130,8 @@ export function findTeamBySlackChannel(db: DB, channelId: string): Team | null {
  */
 export function connectSlackChannel(db: DB, team: Team, channelId: string, installer: Member) {
   const other = findTeamBySlackChannel(db, channelId);
-  if (other && other.id !== team.id)
-    throw new Error(`이 채널은 이미 다른 팀에 연결돼 있어요: ${other.name}`);
-  if (installer.teamId !== team.id) throw new Error("설치한 사람이 이 팀의 멤버가 아니에요.");
+  if (other && other.id !== team.id) throw new Error(E.channelTaken(other.name));
+  if (installer.teamId !== team.id) throw new Error(E.installerNotMember);
   db.transaction((tx) => {
     tx.update(teams).set({ slackChannel: channelId }).where(eq(teams.id, team.id)).run();
     tx.update(members).set({ role: "admin" }).where(eq(members.id, installer.id)).run();
@@ -183,12 +183,11 @@ export function registerSlackMember(db: DB, team: Team, profile: SlackProfile): 
 /** Links a Slack user to an existing name-only member ("네, 같은 사람이에요"). */
 export function linkSlackMember(db: DB, team: Team, memberId: string, slackUserId: string): Member {
   const target = memberById(db, team.id, memberId);
-  if (!target) throw new Error("멤버를 찾을 수 없어요.");
+  if (!target) throw new Error(E.memberMissing);
   if (target.slackUserId && target.slackUserId !== slackUserId)
-    throw new Error(`이미 다른 Slack 계정과 연결된 멤버예요: ${target.name}`);
+    throw new Error(E.memberLinkedElsewhere(target.name));
   const owner = memberBySlackId(db, team.id, slackUserId);
-  if (owner && owner.id !== target.id)
-    throw new Error(`이 Slack 계정은 이미 다른 멤버예요: ${owner.name}`);
+  if (owner && owner.id !== target.id) throw new Error(E.slackAccountTaken(owner.name));
   return db
     .update(members)
     .set({ slackUserId, deactivatedAt: null })

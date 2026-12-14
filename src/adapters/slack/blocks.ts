@@ -1,9 +1,9 @@
 import type { ReasonCode } from "../../core";
 import { TAGS } from "../../domain/aspects";
 import { genreLabel } from "../../domain/genres";
-import { formatDistance, formatPrice, reasonText } from "../../domain/reasons";
+import { formatDistance, formatPrice, reasonText } from "../../messages/common";
+import { slack as M } from "../../messages/slack";
 import type { SlackCardLine } from "../../store/schema";
-import { M } from "./messages";
 
 /** Block Kit builders (DESIGN.md 5.1, 5.2, 5.4). Pure: data in, blocks out. */
 

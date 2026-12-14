@@ -10,6 +10,7 @@ import {
   type Tool,
 } from "@modelcontextprotocol/sdk/types.js";
 import { cleanSchema } from "../../llm/backend";
+import { mcp as W } from "../../messages/mcp";
 import { type ToolContext, ToolError, type ToolRegistry } from "../../tools";
 import { formatResult } from "../format";
 
@@ -62,7 +63,7 @@ export async function callTool(
         content: [
           {
             type: "text",
-            text: `확인이 필요해요: ${r.summary}\n사용자에게 물어보고, 동의하면 confirm 도구를 token과 함께 호출하세요.\n${JSON.stringify(payload)}`,
+            text: W.confirmNeeded(r.summary, JSON.stringify(payload)),
           },
         ],
         structuredContent: payload,
@@ -88,8 +89,7 @@ export async function callTool(
       structuredContent: payload,
     };
   } catch (e) {
-    const message =
-      e instanceof ToolError ? e.message : `처리하다 문제가 생겼어요: ${(e as Error).message}`;
+    const message = e instanceof ToolError ? e.message : W.failed((e as Error).message);
     return { content: [{ type: "text", text: message }], isError: true };
   }
 }
@@ -166,9 +166,7 @@ export function createMcpProxy(o: ProxyOptions): Server & { closeRemote(): Promi
   }
 
   const unreachable = (e: unknown) =>
-    isAuthError(e)
-      ? "JMC 서버가 토큰을 거부했어요. 만료되었거나 폐기되었을 수 있어요. `jmc token issue`나 Slack `/jmc token`으로 새로 받으세요."
-      : `JMC 서버(${target.origin})에 연결할 수 없어요. 서버 기기가 켜져 있고 \`jmc serve --mcp-http\`가 실행 중인지 확인하세요. 서버가 다시 켜지면 그대로 이어서 쓸 수 있어요.`;
+    isAuthError(e) ? W.proxyTokenRejected : W.proxyUnreachable(target.origin);
 
   const server = new Server(
     { name: "jmc", version: VERSION },

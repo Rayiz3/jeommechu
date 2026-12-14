@@ -2,6 +2,8 @@ import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { GENRE_IDS } from "../../domain/genres";
 import { newId } from "../../domain/ids";
+import { errors as E } from "../../messages/errors";
+import { summaries } from "../../messages/tools";
 import { placeDetail } from "../../services/detail";
 import { activePlaces, searchPlaces } from "../../services/places";
 import { matchScore } from "../../services/search";
@@ -25,10 +27,7 @@ const mapPlaceInput = z.object({
 
 function requireMap(ctx: ToolContext) {
   if (!ctx.map) {
-    throw new ToolError(
-      "unavailable",
-      "지도 API가 설정되지 않았어요. KAKAO_REST_API_KEY 환경변수를 설정해 주세요.",
-    );
+    throw new ToolError("unavailable", E.mapUnavailable);
   }
   return ctx.map;
 }
@@ -140,7 +139,7 @@ export const addPlaceTool = defineTool({
       map: mapPlaceInput.optional().describe("A search_map result to import"),
       allow_duplicate: z.boolean().optional(),
     })
-    .refine((v) => v.map || (v.name && v.genre), { message: "name과 genre, 또는 map이 필요해요." }),
+    .refine((v) => v.map || (v.name && v.genre), { message: E.needNameGenreOrMap }),
   effect: "write",
   handler: (ctx, input) => {
     const team = getTeam(ctx);
@@ -152,13 +151,9 @@ export const addPlaceTool = defineTool({
           matchScore(name, p.name) === 100,
       );
       if (existing) {
-        throw new ToolError(
-          "conflict",
-          `이미 풀에 있는 지점이에요: ${existing.name} (${existing.id})`,
-          {
-            place: placeView(existing, team),
-          },
-        );
+        throw new ToolError("conflict", E.placeExists(existing.name, existing.id), {
+          place: placeView(existing, team),
+        });
       }
     }
     const row = ctx.db
@@ -206,14 +201,11 @@ export const importPlacesTool = defineTool({
   }),
   effect: "write",
   confirm: (input) => !input.dry_run,
-  summarize: (input) => `팀 위치 반경 ${input.radius}m의 음식점을 지도에서 가져와 풀에 추가해요.`,
+  summarize: (input) => summaries.importPlaces(input.radius),
   handler: async (ctx, input) => {
     const team = getTeam(ctx);
     if (team.lat === null || team.lng === null) {
-      throw new ToolError(
-        "invalid_input",
-        "팀 위치가 없어요. 먼저 `jmc location set`으로 위치를 설정해 주세요.",
-      );
+      throw new ToolError("invalid_input", E.noTeamLocation);
     }
     const fetched = await requireMap(ctx).nearbyRestaurants(team.lat, team.lng, input.radius);
     const known = new Set(
@@ -356,7 +348,7 @@ export const updatePlaceTool = defineTool({
         changed.push(field);
       }
     }
-    if (Object.keys(set).length === 0) throw new ToolError("invalid_input", "바꿀 항목이 없어요.");
+    if (Object.keys(set).length === 0) throw new ToolError("invalid_input", E.nothingToChange);
     const row = ctx.db
       .update(places)
       .set({ ...set, updatedAt: ctx.now })
@@ -383,7 +375,7 @@ export const removePlaceTool = defineTool({
   effect: "destructive",
   summarize: (input, ctx) => {
     const place = requirePlace(ctx, input.place_id);
-    return `'${place.name}'을(를) 풀에서 제거해요${input.reason ? ` (사유: ${input.reason})` : ""}. 기록은 남고 복원할 수 있어요.`;
+    return summaries.removePlace(place.name, input.reason);
   },
   handler: (ctx, input) => {
     const place = requirePlace(ctx, input.place_id);
@@ -410,7 +402,7 @@ export const restorePlaceTool = defineTool({
   effect: "write",
   handler: (ctx, { place_id }) => {
     const place = requirePlace(ctx, place_id, { includeRemoved: true });
-    if (!place.removedAt) throw new ToolError("conflict", `제거된 지점이 아니에요: ${place.name}`);
+    if (!place.removedAt) throw new ToolError("conflict", E.notRemoved(place.name));
     ctx.db
       .update(places)
       .set({ removedAt: null, removedReason: null })

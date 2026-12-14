@@ -1,8 +1,11 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { cli } from "../../messages/cli";
 import type { InvokeResult } from "../../tools";
 import { isAuthError, VERSION } from "../mcp/server";
+
+const R = cli.remote;
 
 /**
  * The CLI's remote mode (DESIGN.md 9.1): tool commands go to a JMC server's `/mcp` as the member
@@ -17,10 +20,10 @@ export function mcpEndpoint(raw: string): URL {
   try {
     url = new URL(raw);
   } catch {
-    throw new RemoteError(`서버 주소가 URL이 아니에요: ${raw}`);
+    throw new RemoteError(R.badUrl(raw));
   }
   if (url.protocol !== "https:" && url.protocol !== "http:")
-    throw new RemoteError(`서버 주소는 http(s)여야 해요: ${raw}`);
+    throw new RemoteError(R.badProtocol(raw));
   if (url.pathname === "/" || url.pathname === "") url.pathname = "/mcp";
   return url;
 }
@@ -37,9 +40,7 @@ export function remoteInvoker(server: string, token: string): RemoteInvoker {
 
   const failure = (e: unknown) =>
     new RemoteError(
-      isAuthError(e)
-        ? "JMC 서버가 토큰을 거부했어요. 만료되었거나 폐기되었을 수 있어요. Slack `/jmc token`이나 서버의 `jmc token issue`로 새로 받으세요."
-        : `JMC 서버(${url.origin})에 연결할 수 없어요: ${(e as Error).message}`,
+      isAuthError(e) ? R.tokenRejected : R.unreachable(url.origin, (e as Error).message),
     );
 
   async function connect(): Promise<Client> {
@@ -72,10 +73,9 @@ export function remoteInvoker(server: string, token: string): RemoteInvoker {
         .map((p) => (p.type === "text" ? p.text : ""))
         .join("\n")
         .trim();
-      if (r.isError) throw new RemoteError(text || "서버에서 실패했어요.");
+      if (r.isError) throw new RemoteError(text || R.failed);
       const s = r.structuredContent as Record<string, any> | undefined;
-      if (!s)
-        throw new RemoteError("서버가 너무 오래된 버전이에요. 서버의 JMC를 업데이트해 주세요.");
+      if (!s) throw new RemoteError(R.tooOld);
       if (s.requires_confirmation)
         return {
           status: "needs_confirmation",

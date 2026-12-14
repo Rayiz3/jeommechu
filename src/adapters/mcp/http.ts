@@ -18,6 +18,7 @@ import type { ToolRegistry } from "../../tools";
 export { parsePublicUrl };
 
 import type { Log } from "../../logger";
+import { mcp as W } from "../../messages/mcp";
 import { JmcOAuthProvider, personalTokenVerifier, type SlackSignIn } from "./oauth";
 import { createMcpServer } from "./server";
 
@@ -50,7 +51,7 @@ function limiter(max: number, windowMs: number) {
     const h = hits.get(key);
     if (!h || h.reset < now) hits.set(key, { n: 1, reset: now + windowMs });
     else if (++h.n > max) {
-      res.status(429).type("text").send("시도가 너무 많아요. 잠시 후 다시 해 주세요.");
+      res.status(429).type("text").send(W.tooManyAttempts);
       return;
     }
     next();
@@ -80,7 +81,7 @@ export function createMcpApp(o: Omit<McpHttpOptions, "port" | "host">): express.
       resource: resource.href,
       authorization_servers: [base.href],
       scopes_supported: ["jmc"],
-      resource_name: "JMC (점심 메뉴 추천)",
+      resource_name: W.resourceName,
     };
     // some clients look for the resource metadata at the root as well
     app.get("/.well-known/oauth-protected-resource", (_req, res) => {
@@ -102,7 +103,7 @@ export function createMcpApp(o: Omit<McpHttpOptions, "port" | "host">): express.
       (req, res) => {
         provider.handleLogin(req, res).catch((e: Error) => {
           log(`[oauth] 로그인 처리 실패: ${e.message}`, "error");
-          if (!res.headersSent) res.status(500).type("text").send("문제가 생겼어요.");
+          if (!res.headersSent) res.status(500).type("text").send(W.somethingWrong);
         });
       },
     );
@@ -111,7 +112,7 @@ export function createMcpApp(o: Omit<McpHttpOptions, "port" | "host">): express.
       (fn: (req: Request, res: Response) => Promise<void>) => (req: Request, res: Response) => {
         fn(req, res).catch((e: Error) => {
           log(`[oauth] Slack 로그인 처리 실패: ${e.message}`, "error");
-          if (!res.headersSent) res.status(500).type("text").send("문제가 생겼어요.");
+          if (!res.headersSent) res.status(500).type("text").send(W.somethingWrong);
         });
       };
     app.get(
@@ -161,7 +162,7 @@ export function createMcpApp(o: Omit<McpHttpOptions, "port" | "host">): express.
       if (!res.headersSent)
         res
           .status(500)
-          .json({ jsonrpc: "2.0", error: { code: -32603, message: "서버 오류예요." }, id: null });
+          .json({ jsonrpc: "2.0", error: { code: -32603, message: W.serverError }, id: null });
     }
   });
   // stateless: no SSE stream (GET) and no sessions to delete (DELETE)

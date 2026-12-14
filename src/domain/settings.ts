@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { DEFAULT_PARAMS } from "../core/params";
+import { errors as E } from "../messages/errors";
 
 const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "HH:MM");
 export const WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
@@ -74,9 +75,9 @@ export function feedbackTimeOf(s: TeamSettings): string {
 export function checkTeamTimes(s: TeamSettings): string | null {
   const lunch = toMinutes(s.lunchTime);
   if (!s.feedbackTime && lunch + s.feedbackDelayMinutes > 23 * 60 + 59)
-    return "후기 질문 시각이 자정을 넘어요. 점심 시각이나 간격을 줄여 주세요.";
+    return E.feedbackPastMidnight;
   if (toMinutes(feedbackTimeOf(s)) <= lunch)
-    return `후기 질문 시각(${feedbackTimeOf(s)})은 점심 안내(${s.lunchTime})보다 뒤여야 해요.`;
+    return E.feedbackBeforeLunch(feedbackTimeOf(s), s.lunchTime);
   return null;
 }
 

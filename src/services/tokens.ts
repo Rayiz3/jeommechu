@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { and, desc, eq } from "drizzle-orm";
 import { newId } from "../domain/ids";
+import { errors as E } from "../messages/errors";
 import type { DB } from "../store/db";
 import {
   type ApiToken,
@@ -78,9 +79,8 @@ export function listTokens(db: DB, teamId: string, memberId?: string): ApiToken[
 /** Revokes a token by id or prefix. Members may revoke their own; admins any in the team. */
 export function revokeToken(db: DB, by: Member, idOrPrefix: string, now = new Date()): ApiToken {
   const row = listTokens(db, by.teamId).find((t) => t.id === idOrPrefix || t.prefix === idOrPrefix);
-  if (!row) throw new Error(`토큰을 찾을 수 없어요: ${idOrPrefix}`);
-  if (row.memberId !== by.id && by.role !== "admin")
-    throw new Error("다른 사람의 토큰은 관리자만 폐기할 수 있어요.");
+  if (!row) throw new Error(E.tokenNotFound(idOrPrefix));
+  if (row.memberId !== by.id && by.role !== "admin") throw new Error(E.revokeAdminOnly);
   if (row.revokedAt) return row;
   return db
     .update(apiTokens)

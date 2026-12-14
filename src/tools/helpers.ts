@@ -2,6 +2,7 @@ import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { addDays, type DateStr, isDateStr, todayIn } from "../core";
 import { genreLabel } from "../domain/genres";
+import { errors as E } from "../messages/errors";
 import { sameName, teamMembers } from "../services/members";
 import { placeDistance, representativePrice } from "../services/places";
 import { type Member, type Place, places, type Team, teams } from "../store/schema";
@@ -37,7 +38,7 @@ export function lookupMember(ctx: ToolContext, query: string): Member {
     all.find((m) => m.name === plain) ??
     all.find((m) => sameName(m.name, plain));
   if (!hit)
-    throw new ToolError("not_found", `팀원을 찾을 수 없어요: ${query}`, {
+    throw new ToolError("not_found", E.teammateNotFound(query), {
       members: all.map((m) => m.name),
     });
   return hit;
@@ -45,7 +46,7 @@ export function lookupMember(ctx: ToolContext, query: string): Member {
 
 export function getTeam(ctx: ToolContext): Team {
   const team = ctx.db.select().from(teams).where(eq(teams.id, ctx.actor.teamId)).get();
-  if (!team) throw new ToolError("not_found", "팀을 찾을 수 없어요.");
+  if (!team) throw new ToolError("not_found", E.teamNotFound);
   return team;
 }
 
@@ -62,7 +63,7 @@ export function resolveDate(
   if (!value || value === "today" || value === "오늘") return t;
   if (value === "yesterday" || value === "어제") return addDays(t, -1);
   if (isDateStr(value)) return value;
-  throw new ToolError("invalid_input", `날짜 형식이 아니에요: ${value}`);
+  throw new ToolError("invalid_input", E.badDate(value));
 }
 
 export function requirePlace(
@@ -75,9 +76,9 @@ export function requirePlace(
     .from(places)
     .where(and(eq(places.id, id), eq(places.teamId, ctx.actor.teamId)))
     .get();
-  if (!place) throw new ToolError("not_found", `지점을 찾을 수 없어요: ${id}`);
+  if (!place) throw new ToolError("not_found", E.placeNotFound(id));
   if (place.removedAt && !opts.includeRemoved) {
-    throw new ToolError("not_found", `풀에서 제거된 지점이에요: ${place.name}`);
+    throw new ToolError("not_found", E.placeRemoved(place.name));
   }
   return place;
 }

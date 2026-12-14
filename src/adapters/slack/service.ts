@@ -21,6 +21,7 @@ import {
   type ToolCall,
 } from "../../llm/rules";
 import type { Log, LogLevel } from "../../logger";
+import { slack as M } from "../../messages/slack";
 import type { MapProvider } from "../../providers/map/types";
 import { actorOf, createTeam, findTeam } from "../../services/admin";
 import {
@@ -68,7 +69,6 @@ import {
   SECTION_LIMIT,
   textBlocks,
 } from "./blocks";
-import { M } from "./messages";
 
 /**
  * Slack behaviour (DESIGN.md 5). Bolt-free so it can be tested with a fake `SlackPort`;

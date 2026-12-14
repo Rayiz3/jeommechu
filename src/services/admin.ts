@@ -1,5 +1,6 @@
 import { and, eq } from "drizzle-orm";
 import { newId } from "../domain/ids";
+import { errors as E } from "../messages/errors";
 import type { DB } from "../store/db";
 import { type Member, members, type Team, teams } from "../store/schema";
 import type { Actor } from "../tools/types";
@@ -15,7 +16,7 @@ export function listTeams(db: DB): Team[] {
 }
 
 export function createTeam(db: DB, name: string, opts: { timezone?: string } = {}): Team {
-  if (findTeam(db, name)) throw new Error(`이미 있는 팀이에요: ${name}`);
+  if (findTeam(db, name)) throw new Error(E.teamExists(name));
   return db
     .insert(teams)
     .values({ id: newId("t"), name, timezone: opts.timezone ?? "Asia/Seoul" })

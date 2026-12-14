@@ -1,10 +1,13 @@
 import * as clack from "@clack/prompts";
+import { cli } from "../../messages/cli";
 import type { Prompter } from "./setup";
+
+const P = cli.prompt;
 
 /** Thrown when the user cancels a prompt (Ctrl+C or Esc). */
 export class PromptCancelled extends Error {
   constructor() {
-    super("취소했어요.");
+    super(P.cancelled);
     this.name = "PromptCancelled";
   }
 }
@@ -31,7 +34,7 @@ export const clackPrompter: Prompter = {
         placeholder: o.default,
         defaultValue: o.default,
         validate: (s) =>
-          !s?.trim() && o.default === undefined && !o.optional ? "값을 입력해 주세요." : undefined,
+          !s?.trim() && o.default === undefined && !o.optional ? P.required : undefined,
       }),
     );
     return (v ?? "").trim() || o.default || "";
@@ -46,8 +49,8 @@ export const clackPrompter: Prompter = {
       await clack.confirm({
         message: label(question),
         initialValue: def,
-        active: "네",
-        inactive: "아니요",
+        active: P.yes,
+        inactive: P.no,
       }),
     );
   },

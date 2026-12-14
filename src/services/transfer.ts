@@ -3,6 +3,7 @@ import { dirname } from "node:path";
 import Database from "better-sqlite3";
 import { and, eq, inArray } from "drizzle-orm";
 import { GENRE_IDS } from "../domain/genres";
+import { errors as E } from "../messages/errors";
 import type { DB } from "../store/db";
 import {
   bans,
@@ -123,7 +124,7 @@ export function parsePlaceFile(text: string): Record<string, unknown>[] {
   if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
     const data = JSON.parse(trimmed) as unknown;
     const list = Array.isArray(data) ? data : (data as { places?: unknown }).places;
-    if (!Array.isArray(list)) throw new Error("JSON은 지점 배열이어야 해요.");
+    if (!Array.isArray(list)) throw new Error(E.jsonNotArray);
     return list as Record<string, unknown>[];
   }
   return parseCsv(trimmed);
@@ -160,9 +161,9 @@ export function loadItems(records: Record<string, unknown>[]): LoadItem[] {
       name,
       removed: ["true", "1", "yes"].includes(String(r.removed ?? "").toLowerCase()),
     };
-    if (!name) return { ...item, error: "이름이 없어요" };
+    if (!name) return { ...item, error: E.noName };
     if (!genre || !(GENRE_IDS as string[]).includes(genre))
-      return { ...item, error: `장르가 올바르지 않아요: ${genre ?? "(없음)"}` };
+      return { ...item, error: E.badGenre(genre) };
     const lat = num(r.lat);
     const lng = num(r.lng);
     const input: Record<string, unknown> = {
@@ -273,8 +274,8 @@ export function defaultBackupPath(home: string, now = new Date()): string {
 
 /** A consistent copy of a live database (SQLite online backup; safe while the server runs). */
 export async function backupDb(dbPath: string, target: string): Promise<void> {
-  if (!existsSync(dbPath)) throw new Error(`DB 파일이 없어요: ${dbPath}`);
-  if (existsSync(target)) throw new Error(`이미 있는 파일이에요: ${target}`);
+  if (!existsSync(dbPath)) throw new Error(E.dbMissing(dbPath));
+  if (existsSync(target)) throw new Error(E.fileExists(target));
   mkdirSync(dirname(target), { recursive: true });
   const src = new Database(dbPath, { readonly: true, fileMustExist: true });
   try {
@@ -286,12 +287,12 @@ export async function backupDb(dbPath: string, target: string): Promise<void> {
 
 /** Checks that a file is a JMC database; returns its teams and place count. */
 export function inspectBackup(file: string): { teams: string[]; places: number } {
-  if (!existsSync(file)) throw new Error(`파일이 없어요: ${file}`);
+  if (!existsSync(file)) throw new Error(E.fileMissing(file));
   let db: Database.Database;
   try {
     db = new Database(file, { readonly: true, fileMustExist: true });
   } catch {
-    throw new Error(`SQLite DB 파일이 아니에요: ${file}`);
+    throw new Error(E.notSqlite(file));
   }
   try {
     const tables = new Set(
@@ -300,15 +301,15 @@ export function inspectBackup(file: string): { teams: string[]; places: number }
       ).map((t) => t.name),
     );
     if (!tables.has("teams") || !tables.has("places") || !tables.has("members"))
-      throw new Error(`JMC 백업 파일이 아니에요: ${file}`);
+      throw new Error(E.notBackup(file));
     const teams = (db.prepare("select name from teams").all() as { name: string }[]).map(
       (t) => t.name,
     );
     const count = (db.prepare("select count(*) as n from places").get() as { n: number }).n;
     return { teams, places: count };
   } catch (e) {
-    if ((e as Error).message.includes("백업 파일이 아니에요")) throw e;
-    throw new Error(`JMC 백업 파일이 아니에요: ${file}`);
+    if ((e as Error).message === E.notBackup(file)) throw e;
+    throw new Error(E.notBackup(file));
   } finally {
     db.close();
   }

@@ -6,6 +6,7 @@ import {
   type ToolSet,
   tool,
 } from "ai";
+import { errors as E } from "../messages/errors";
 import type { ToolCall } from "./rules";
 
 /**
@@ -120,7 +121,7 @@ export function ollamaBackend(o: OllamaOptions): LlmBackend {
       }),
       signal: timeout(signal),
     }).catch((e: Error) => {
-      throw new Error(`Ollama(${o.host})에 연결하지 못했어요: ${e.message}`);
+      throw new Error(E.ollamaUnreachable(o.host, e.message));
     });
     const data = (await res.json()) as OllamaChatResponse;
     if (!res.ok || data.error) throw new Error(`Ollama: ${data.error ?? res.status}`);
