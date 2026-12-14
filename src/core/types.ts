@@ -29,9 +29,22 @@ export interface CoreRating {
   rating: number;
 }
 
+/**
+ * Where one member had lunch on a day: team visits they joined plus places they went separately.
+ * Drives that member's own cooldowns (DESIGN.md 4.8).
+ */
+export interface CoreMemberVisit {
+  memberId: string;
+  placeId: string;
+  genre: string;
+  date: DateStr;
+}
+
 /** A participant of today's lunch. */
 export interface CoreMember {
   id: string;
+  /** For reasons such as "지수님은 아직 안 가 봤어요". */
+  name?: string;
   budget: number | null;
   maxDistance: number | null;
 }
@@ -59,6 +72,11 @@ export interface ScoreInput {
   ratings: CoreRating[];
   /** Participants. Empty means "no personal data": team-level ratings are used. */
   members: CoreMember[];
+  /**
+   * Each participant's own lunch history. When given (and there are participants), place and genre
+   * cooldowns are per member and combined by geometric mean; otherwise team visits are used.
+   */
+  memberVisits?: CoreMemberVisit[];
   bans: CoreBan[];
   params: AlgoParams;
   constraints?: Constraints;
@@ -96,6 +114,8 @@ export interface Factors {
   ratingCount: number;
   visitCount: number;
   daysSinceVisit: number | null;
+  /** Names of today's participants who have never eaten there (with memberVisits only). */
+  newFor: string[];
 }
 
 export interface ScoredPlace {
@@ -119,6 +139,7 @@ export interface ScoreResult {
 export type ReasonCode =
   | { code: "explore" }
   | { code: "new" }
+  | { code: "new_for"; members: string[] }
   | { code: "cooldown_recovered"; days: number }
   | { code: "favorite" }
   | { code: "top_rated"; rating: number }

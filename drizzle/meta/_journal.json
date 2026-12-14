@@ -29,6 +29,27 @@
       "when": 1797133006311,
       "tag": "0003_api_tokens",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1797163769298,
+      "tag": "0004_feedback_declines",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1797163882906,
+      "tag": "0005_oauth",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1797167052101,
+      "tag": "0006_member_visits",
+      "breakpoints": true
     }
   ]
 }

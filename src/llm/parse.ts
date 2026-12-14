@@ -110,10 +110,21 @@ export function parseWithLlm(
 
 /** Tools offered per conversation context (DESIGN.md 6.4). `confirm` is never offered to the LLM. */
 export const CONTEXT_TOOLS: Record<"card" | "dm" | "mention", string[] | "all"> = {
-  card: ["confirm_choice", "reroll_today", "skip_today", "search_places", "add_place", "get_today"],
+  card: [
+    "confirm_choice",
+    "reroll_today",
+    "skip_today",
+    "report_visit",
+    "search_places",
+    "add_place",
+    "get_today",
+  ],
   dm: [
     "report_visit",
+    "skip_today",
     "submit_feedback",
+    "decline_feedback",
+    "get_pending_feedback",
     "search_places",
     "undo",
     "get_today",

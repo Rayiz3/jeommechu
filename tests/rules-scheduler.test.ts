@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { resolveTeamSettings } from "../src/domain/settings";
-import { parseByRules, stripSlackMarkup } from "../src/llm/rules";
+import { checkTeamTimes, feedbackTimeOf, resolveTeamSettings } from "../src/domain/settings";
+import {
+  DECLINE_FEEDBACK,
+  feedbackFromText,
+  parseByRules,
+  parseClock,
+  parseDelay,
+  parseTimeCommand,
+  stripSlackMarkup,
+} from "../src/llm/rules";
 import { dueJobs, isKoreanHoliday, localClock } from "../src/scheduler";
 
 const places = [
@@ -98,5 +106,141 @@ describe("scheduler", () => {
     expect(dueJobs({ ...base, holiday: true, clock: at("2026-12-14T03:00:00Z") })).toEqual([]);
     expect(isKoreanHoliday("2026-12-25")).toBe(true);
     expect(isKoreanHoliday("2026-12-14")).toBe(false);
+  });
+});
+
+describe("notification times", () => {
+  it("asks for feedback 90 minutes after lunch by default, following the lunch time", () => {
+    expect(feedbackTimeOf(resolveTeamSettings({}))).toBe("13:30");
+    expect(feedbackTimeOf(resolveTeamSettings({ lunchTime: "11:30" }))).toBe("13:00");
+    expect(
+      feedbackTimeOf(resolveTeamSettings({ lunchTime: "11:30", feedbackDelayMinutes: 120 })),
+    ).toBe("13:30");
+    expect(feedbackTimeOf(resolveTeamSettings({ lunchTime: "11:30", feedbackTime: "14:00" }))).toBe(
+      "14:00",
+    );
+  });
+
+  it("refuses a feedback time before lunch or past midnight", () => {
+    expect(checkTeamTimes(resolveTeamSettings({ feedbackTime: "11:00" }))).toMatch(/뒤여야/);
+    expect(
+      checkTeamTimes(resolveTeamSettings({ lunchTime: "23:00", feedbackDelayMinutes: 90 })),
+    ).toMatch(/자정/);
+    expect(checkTeamTimes(resolveTeamSettings({}))).toBeNull();
+  });
+
+  it("moves the scheduler's feedback job with the lunch time", () => {
+    const settings = resolveTeamSettings({ lunchTime: "11:30" });
+    const clock = (time: string) => ({
+      date: "2026-12-14" as const,
+      time,
+      weekday: "mon" as const,
+    });
+    const base = { settings, holiday: false, cardPosted: true, feedbackSent: false };
+    expect(dueJobs({ ...base, clock: clock("12:59") })).toEqual([]);
+    expect(dueJobs({ ...base, clock: clock("13:00") })).toEqual(["feedback"]);
+  });
+
+  it("parses Korean times and delays", () => {
+    expect(parseClock("11:30")).toBe("11:30");
+    expect(parseClock("11시 반")).toBe("11:30");
+    expect(parseClock("오후 1시 10분")).toBe("13:10");
+    expect(parseClock("1:30")).toBe("13:30");
+    expect(parseClock("오전 1시")).toBe("01:00");
+    expect(parseClock("25:00")).toBeNull();
+    expect(parseDelay("2시간 뒤")).toBe(120);
+    expect(parseDelay("1시간 반")).toBe(90);
+    expect(parseDelay("+45")).toBe(45);
+    expect(parseDelay("90분 후")).toBe(90);
+  });
+
+  it("reads /jmc time arguments", () => {
+    expect(parseTimeCommand("")).toEqual({ kind: "show" });
+    expect(parseTimeCommand("11:30")).toEqual({ kind: "set", patch: { lunchTime: "11:30" } });
+    expect(parseTimeCommand("점심 11시 반")).toEqual({
+      kind: "set",
+      patch: { lunchTime: "11:30" },
+    });
+    expect(parseTimeCommand("후기 13:30")).toEqual({
+      kind: "set",
+      patch: { feedbackTime: "13:30" },
+    });
+    expect(parseTimeCommand("후기 2시간 뒤")).toEqual({
+      kind: "set",
+      patch: { feedbackTime: null, feedbackDelayMinutes: 120 },
+    });
+    expect(parseTimeCommand("후기 1시 반")).toEqual({
+      kind: "set",
+      patch: { feedbackTime: "13:30" },
+    });
+    expect(parseTimeCommand("feedback 기본")).toEqual({
+      kind: "set",
+      patch: { feedbackTime: null, feedbackDelayMinutes: 90 },
+    });
+    expect(parseTimeCommand("후기 5분 뒤").kind).toBe("error");
+    expect(parseTimeCommand("아무때나").kind).toBe("error");
+  });
+});
+
+describe("replies to the feedback question", () => {
+  it("reads a rating and tags from free text", () => {
+    expect(feedbackFromText("4점! 근데 좀 짰어요")).toEqual({ rating: 4, tags: ["salty"] });
+    expect(feedbackFromText("맛있었고 양 많았어요. 웨이팅 좀 있었음")).toEqual({
+      tags: ["tasty", "big-portion", "waiting"],
+    });
+    expect(feedbackFromText("비싸서 별로")).toEqual({ tags: ["bland", "pricey"] });
+    expect(feedbackFromText("★★★★★")).toEqual({ rating: 5, tags: [] });
+    expect(feedbackFromText("그럭저럭")).toEqual({ tags: [] });
+  });
+
+  it("recognizes 'I didn't eat there'", () => {
+    for (const t of ["안 먹었어요", "오늘은 따로 먹음", "패스", "저 오늘 못 갔어요"])
+      expect(DECLINE_FEEDBACK.test(t)).toBe(true);
+    for (const t of ["맛있었어요", "안 짰어요 좋았음"])
+      expect(DECLINE_FEEDBACK.test(t)).toBe(false);
+  });
+});
+
+describe("someone else not joining", () => {
+  const env = (context: "card" | "mention") => ({ context, candidates: [], findPlaces });
+  it("reads a teammate's name or mention, and leaves the bot's mention alone", async () => {
+    expect(await parseByRules("지수님은 오늘 같이 안 먹어요", env("card"))).toEqual([
+      { name: "skip_today", input: { member: "지수" } },
+    ]);
+    expect(await parseByRules("<@UBOT> <@U_JISU> 오늘 휴가예요", env("mention"))).toEqual([
+      { name: "skip_today", input: { member: "<@U_JISU>" } },
+    ]);
+    expect(await parseByRules("<@UBOT> 오늘 같이 안 먹어요", env("mention"))).toEqual([
+      { name: "skip_today", input: {} },
+    ]);
+    expect(await parseByRules("지수님 맛있대요", env("card"))).toBeNull();
+  });
+});
+
+describe("someone eating elsewhere", () => {
+  const env = (context: "card" | "dm" | "mention") => ({ context, candidates: [], findPlaces });
+  it("records it for that person instead of confirming the team's lunch", async () => {
+    expect(await parseByRules("지수님은 따로 마라탕 먹었대", env("card"))).toEqual([
+      { name: "report_visit", input: { place_id: "p_mara", member: "지수" } },
+    ]);
+    expect(
+      await parseByRules("<@UBOT> <@U_JISU> 어제 따로 김밥천국 갔어요", env("mention")),
+    ).toEqual([
+      {
+        name: "report_visit",
+        input: { place_id: "p_gimbap", member: "<@U_JISU>", date: "yesterday" },
+      },
+    ]);
+    expect(await parseByRules("저 오늘 따로 국밥 먹었어요", env("dm"))).toEqual([
+      { name: "report_visit", input: { place_id: "p_gukbap", member: "me" } },
+    ]);
+  });
+
+  it("treats a place-less note as not joining, and never guesses an unknown place", async () => {
+    expect(await parseByRules("지수님은 오늘 따로 먹어요", env("card"))).toEqual([
+      { name: "skip_today", input: { member: "지수" } },
+    ]);
+    expect(await parseByRules("지수님은 따로 초밥집 갔대", env("card"))).toBeNull();
+    expect(await parseByRules("철수님 마라탕", env("card"))).toBeNull();
   });
 });

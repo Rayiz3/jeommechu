@@ -1,20 +1,15 @@
-import { createServer, type Server as HttpServer, type IncomingMessage } from "node:http";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import {
   CallToolRequestSchema,
   type CallToolResult,
   ListToolsRequestSchema,
+  McpError,
   type Tool,
 } from "@modelcontextprotocol/sdk/types.js";
 import { cleanSchema } from "../../llm/backend";
-import type { MapProvider } from "../../providers/map/types";
-import { actorOf } from "../../services/admin";
-import { verifyToken } from "../../services/tokens";
-import type { DB } from "../../store/db";
 import { type ToolContext, ToolError, type ToolRegistry } from "../../tools";
 import { formatResult } from "../format";
 
@@ -29,7 +24,7 @@ export const INSTRUCTIONS = `JMC는 팀 점심 메뉴 추천 도구예요.
 - 지점 ID가 필요한 도구는 먼저 search_places나 get_today로 ID를 찾으세요. 이름을 ID처럼 넘기지 마세요.
 - requires_confirmation이 오면 summary를 사용자에게 보여주고, 사용자가 동의했을 때만 confirm(token)을 호출하세요.
 - 피드백은 submit_feedback: 평점 1~5와 측면(aspects: taste, price, portion, wait, distance, ambience, hygiene; polarity 1 좋음 / -1 나쁨)으로 나눠 주세요. price는 '비쌌다' 같은 지점 사실이에요.
-- 알림은 Slack이 보내요. 대화를 시작하면 get_today로 오늘 카드와 확정 여부를 확인하세요.
+- 알림은 Slack이 보내요. 대화를 시작하면 get_today로 오늘 카드와 확정 여부를 확인하세요. 사용자가 점심이나 후기 이야기를 꺼내면 myPendingFeedback을 참고해 submit_feedback(안 갔으면 decline_feedback)으로 남기세요. 답하지 않은 후기를 먼저 묻거나 재촉하지 마세요.
 - 사용자에게는 한국어로 답하세요.`;
 
 export function toolList(registry: ToolRegistry): Tool[] {
@@ -81,13 +76,16 @@ export async function callTool(
     } catch {
       summary = "";
     }
+    const payload = { tool, result, event_id: r.eventId ?? null };
     return {
       content: [
         {
           type: "text",
-          text: `${summary ? `${summary}\n\n` : ""}${JSON.stringify({ result, event_id: r.eventId ?? null })}`,
+          text: `${summary ? `${summary}\n\n` : ""}${JSON.stringify({ result, event_id: payload.event_id })}`,
         },
       ],
+      // machine-readable copy for programs (the CLI's remote mode)
+      structuredContent: payload,
     };
   } catch (e) {
     const message =
@@ -113,112 +111,90 @@ export async function serveStdio(registry: ToolRegistry, getCtx: () => ToolConte
   await createMcpServer(registry, getCtx).connect(new StdioServerTransport());
 }
 
-/** `jmc mcp --server <url> --token <t>`: a local stdio server that forwards to a remote JMC. */
-export async function serveStdioProxy(url: string, token: string): Promise<void> {
-  const client = new Client({ name: "jmc-stdio-proxy", version: VERSION });
-  await client.connect(
-    new StreamableHTTPClientTransport(new URL(url), {
-      requestInit: { headers: { authorization: `Bearer ${token}` } },
-    }),
-  );
-  const server = new Server(
-    { name: "jmc", version: VERSION },
-    { capabilities: { tools: {} }, instructions: client.getInstructions() ?? INSTRUCTIONS },
-  );
-  server.setRequestHandler(ListToolsRequestSchema, async () => client.listTools());
-  server.setRequestHandler(
-    CallToolRequestSchema,
-    async (req) => (await client.callTool(req.params)) as CallToolResult,
-  );
-  await server.connect(new StdioServerTransport());
-}
-
-// ── Streamable HTTP (remote MCP) ─────────────────────────────────────────────
-
-export interface McpHttpOptions {
-  db: DB;
+export interface ProxyOptions {
+  url: string;
+  token: string;
+  /** Local registry: its tool list stands in while the server is unreachable. */
   registry: ToolRegistry;
-  map?: MapProvider | null;
-  port: number;
-  host: string;
+  retryDelayMs?: number;
   log?: (msg: string) => void;
 }
 
-async function readBody(req: IncomingMessage): Promise<unknown> {
-  const chunks: Buffer[] = [];
-  for await (const c of req) chunks.push(c as Buffer);
-  const raw = Buffer.concat(chunks).toString("utf8");
-  return raw ? JSON.parse(raw) : undefined;
-}
+export const isAuthError = (e: unknown) =>
+  (e as { code?: unknown })?.code === 401 ||
+  /\b401\b|unauthori[sz]ed|invalid_token/i.test(String((e as Error)?.message));
 
 /**
- * Stateless Streamable HTTP at `/mcp`: every POST is authenticated with `Authorization: Bearer <token>`
- * and handled by a fresh server bound to that token's member.
+ * The stdio proxy behind `jmc mcp --server <url> --token <t>`. It connects lazily and reconnects on
+ * every failure, so the agent keeps working across server restarts without restarting the client.
  */
-export function startMcpHttp(o: McpHttpOptions): Promise<HttpServer> {
-  const log = o.log ?? console.log;
-  const http = createServer(async (req, res) => {
-    const path = new URL(req.url ?? "/", "http://x").pathname;
-    if (path === "/healthz") {
-      res.writeHead(200, { "content-type": "text/plain" }).end("ok");
-      return;
+export function createMcpProxy(o: ProxyOptions): Server & { closeRemote(): Promise<void> } {
+  const target = new URL(o.url);
+  const log = o.log ?? ((m: string) => process.stderr.write(`[jmc] ${m}\n`));
+  let client: Client | null = null;
+
+  async function remote(): Promise<Client> {
+    if (client) return client;
+    const c = new Client({ name: "jmc-stdio-proxy", version: VERSION });
+    await c.connect(
+      new StreamableHTTPClientTransport(target, {
+        requestInit: { headers: { authorization: `Bearer ${o.token}` } },
+      }),
+    );
+    client = c;
+    return c;
+  }
+
+  async function drop(): Promise<void> {
+    const c = client;
+    client = null;
+    await c?.close().catch(() => {});
+  }
+
+  /** One retry with a fresh connection; protocol errors from a live server are not retried. */
+  async function withRemote<T>(fn: (c: Client) => Promise<T>): Promise<T> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await fn(await remote());
+      } catch (e) {
+        if (e instanceof McpError) throw e;
+        await drop();
+        if (attempt >= 1 || isAuthError(e)) throw e;
+        await new Promise((r) => setTimeout(r, o.retryDelayMs ?? 500));
+      }
     }
-    if (path !== "/mcp") {
-      res.writeHead(404).end();
-      return;
-    }
-    if (req.method !== "POST") {
-      res.writeHead(405, { allow: "POST" }).end();
-      return;
-    }
-    const bearer = /^Bearer\s+(.+)$/i.exec(req.headers.authorization ?? "")?.[1]?.trim();
-    const who = bearer ? verifyToken(o.db, bearer) : null;
-    if (!who) {
-      res.writeHead(401, { "content-type": "application/json", "www-authenticate": "Bearer" }).end(
-        JSON.stringify({
-          jsonrpc: "2.0",
-          error: {
-            code: -32001,
-            message: "유효한 JMC 토큰이 필요해요 (Authorization: Bearer jmc_…).",
-          },
-          id: null,
-        }),
-      );
-      return;
-    }
+  }
+
+  const unreachable = (e: unknown) =>
+    isAuthError(e)
+      ? "JMC 서버가 토큰을 거부했어요. 만료되었거나 폐기되었을 수 있어요. `jmc token issue`나 Slack `/jmc token`으로 새로 받으세요."
+      : `JMC 서버(${target.origin})에 연결할 수 없어요. 서버 기기가 켜져 있고 \`jmc serve --mcp-http\`가 실행 중인지 확인하세요. 서버가 다시 켜지면 그대로 이어서 쓸 수 있어요.`;
+
+  const server = new Server(
+    { name: "jmc", version: VERSION },
+    { capabilities: { tools: {} }, instructions: INSTRUCTIONS },
+  );
+  server.setRequestHandler(ListToolsRequestSchema, async () => {
     try {
-      const body = await readBody(req);
-      const server = createMcpServer(o.registry, () => ({
-        db: o.db,
-        actor: actorOf(who.member),
-        now: new Date(),
-        source: "mcp",
-        map: o.map ?? null,
-      }));
-      const transport = new StreamableHTTPServerTransport({
-        sessionIdGenerator: undefined,
-        enableJsonResponse: true,
-      });
-      res.on("close", () => {
-        void transport.close();
-        void server.close();
-      });
-      await server.connect(transport);
-      await transport.handleRequest(req, res, body);
+      return await withRemote((c) => c.listTools());
     } catch (e) {
-      log(`[mcp] 요청 실패: ${(e as Error).message}`);
-      if (!res.headersSent)
-        res.writeHead(400, { "content-type": "application/json" }).end(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            error: { code: -32700, message: "잘못된 요청이에요." },
-            id: null,
-          }),
-        );
+      log(`도구 목록을 서버에서 받지 못해 로컬 목록을 써요: ${(e as Error).message}`);
+      return { tools: toolList(o.registry) };
     }
   });
-  return new Promise((resolve, reject) => {
-    http.once("error", reject);
-    http.listen(o.port, o.host, () => resolve(http));
+  server.setRequestHandler(CallToolRequestSchema, async (req) => {
+    try {
+      return (await withRemote((c) => c.callTool(req.params))) as CallToolResult;
+    } catch (e) {
+      if (e instanceof McpError)
+        return { content: [{ type: "text", text: e.message }], isError: true };
+      log(`호출 실패 (${req.params.name}): ${(e as Error).message}`);
+      return { content: [{ type: "text", text: unreachable(e) }], isError: true };
+    }
   });
+  return Object.assign(server, { closeRemote: drop });
+}
+
+export async function serveStdioProxy(o: ProxyOptions): Promise<void> {
+  await createMcpProxy(o).connect(new StdioServerTransport());
 }

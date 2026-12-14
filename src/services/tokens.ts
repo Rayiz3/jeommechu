@@ -2,7 +2,15 @@ import { createHash, randomBytes } from "node:crypto";
 import { and, desc, eq } from "drizzle-orm";
 import { newId } from "../domain/ids";
 import type { DB } from "../store/db";
-import { type ApiToken, apiTokens, type Member, members, type Team, teams } from "../store/schema";
+import {
+  type ApiToken,
+  apiTokens,
+  loginCodes,
+  type Member,
+  members,
+  type Team,
+  teams,
+} from "../store/schema";
 
 /**
  * Personal tokens bind an MCP client to one member (DESIGN.md 8.3). The token is shown once;
@@ -43,21 +51,21 @@ export function verifyToken(
   db: DB,
   token: string,
   now = new Date(),
-): { member: Member; team: Team; tokenId: string } | null {
+): { member: Member; team: Team; tokenId: string; expiresAt: Date | null } | null {
   if (!token.startsWith(TOKEN_PREFIX)) return null;
   const row = db
     .select()
     .from(apiTokens)
     .where(eq(apiTokens.hash, hashToken(token)))
     .get();
-  if (!row || row.revokedAt) return null;
+  if (row?.kind !== "personal" || row.revokedAt) return null;
   if (row.expiresAt && row.expiresAt.getTime() <= now.getTime()) return null;
   const member = db.select().from(members).where(eq(members.id, row.memberId)).get();
   if (!member || member.deactivatedAt) return null;
   const team = db.select().from(teams).where(eq(teams.id, row.teamId)).get();
   if (!team) return null;
   db.update(apiTokens).set({ lastUsedAt: now }).where(eq(apiTokens.id, row.id)).run();
-  return { member, team, tokenId: row.id };
+  return { member, team, tokenId: row.id, expiresAt: row.expiresAt };
 }
 
 export function listTokens(db: DB, teamId: string, memberId?: string): ApiToken[] {
@@ -84,4 +92,5 @@ export function revokeToken(db: DB, by: Member, idOrPrefix: string, now = new Da
 
 export function deleteMemberTokens(db: DB, memberId: string): void {
   db.delete(apiTokens).where(eq(apiTokens.memberId, memberId)).run();
+  db.delete(loginCodes).where(eq(loginCodes.memberId, memberId)).run();
 }

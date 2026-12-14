@@ -55,8 +55,11 @@ export function reasonsFor(e: ScoredPlace, slot: Pick["slot"]): ReasonCode[] {
   const f = e.factors;
   if (slot === "explore") reasons.push({ code: "explore" });
   if (f.visitCount === 0) reasons.push({ code: "new" });
-  else if (f.daysSinceVisit !== null && f.daysSinceVisit >= 7) {
-    reasons.push({ code: "cooldown_recovered", days: f.daysSinceVisit });
+  else {
+    // the team has been there, but some of today's people have not
+    if (f.newFor.length > 0) reasons.push({ code: "new_for", members: f.newFor });
+    if (f.daysSinceVisit !== null && f.daysSinceVisit >= 7)
+      reasons.push({ code: "cooldown_recovered", days: f.daysSinceVisit });
   }
   if (f.visitCount >= 3) reasons.push({ code: "favorite" });
   if (f.ratingCount > 0 && f.teamRating >= 4)

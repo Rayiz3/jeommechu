@@ -1,6 +1,8 @@
 import { banPlaceTool, listBansTool, unbanPlaceTool } from "./defs/bans";
 import {
+  declineFeedbackTool,
   getHistoryTool,
+  getPendingFeedbackTool,
   getTeamFeedbackTool,
   reportVisitTool,
   submitFeedbackTool,
@@ -58,6 +60,8 @@ export function createRegistry(): ToolRegistry {
     // visits and feedback
     reportVisitTool,
     submitFeedbackTool,
+    getPendingFeedbackTool,
+    declineFeedbackTool,
     // place management
     addPlaceTool,
     importPlacesTool,

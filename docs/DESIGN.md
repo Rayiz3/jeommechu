@@ -1,6 +1,6 @@
 # JMC 설계 문서
 
-> 상태: 초안 (마지막 갱신 2026-12-13: 2단계 LLM 파싱, Ollama 네이티브 연동, 키 관리(`jmc config`), 개인 토큰, MCP(stdio·원격) 구현)
+> 상태: 초안 (마지막 갱신 2026-12-13: 따로 먹은 곳 답장 처리와 맥락별 도구 목록(5.1, 6.4), 개인별 쿨타임과 불참 보고(4.8), 시뮬레이터(4.10), 대화형 첫 설정(9.1), 백업·복원과 지점 내보내기·불러오기·영구 삭제(9.2), CLI 원격 모드(9.1), 'Slack으로 로그인'과 OAuth 앱 허용 목록(8.3), 범위 제외 3건, 신원 확인과 신뢰 경계(8.3) 명시, Slack 알림 시각과 후기 답장 처리(5.1, 5.2, 10), 팀원별 피드백 요청(8.2), OAuth 커넥터(8.3), Docker 배포, 원격 프록시 재연결, 운영 형태(11.4) 명시, 2단계 LLM 파싱, Ollama 네이티브 연동, 키 관리(`jmc config`), 개인 토큰, MCP(stdio·원격) 구현)
 > 이름: **JMC** (점심 메뉴 추천 / 저녁 메뉴 추천의 중의적 표현) · CLI `jmc`
 
 점심 메뉴를 추천하는 셀프호스팅 오픈소스 도구. 팀 단위로 Slack 알림과 피드백을 주고받고, Claude나 Codex 같은 에이전트에서 MCP로도 쓸 수 있다.
@@ -98,7 +98,7 @@
 
 - 밴 중인 지점 (`ban_until > now`)
 - 제거된 지점
-- 영업시간 외
+- ~~영업시간 외~~: 하지 않는다 (결정 2026-12-13). `hours`는 참고용 자유 텍스트로만 저장한다.
 - 최대 거리 초과, 예산 초과
 - 팀원의 비토
 - 오늘 이미 보여준 후보 (다시 뽑기 시)
@@ -149,7 +149,12 @@ $$P(i) \propto e^{s_i / T} \cdot C_r(i) \cdot C_g(i)$$
 
 - 한 명이라도 개인 점수가 임계값 미만이거나 비토하면 제외한다.
 - 남은 후보의 팀 점수 = 팀원 점수 평균 − λ·표준편차.
-- 쿨타임은 팀 방문 기록 기준으로 적용한다. 개인이 따로 다녀온 곳은 그 사람 점수에만 약하게 반영한다.
+- **개인별 쿨타임** (결정 2026-12-13): 오늘 참여자마다 자기 점심 기록으로 지점 쿨타임 $C_r$과 장르 쿨타임 $C_g$를 계산하고, 참여자들의 **기하평균**(로그 공간의 평균)을 팀의 쿨타임으로 쓴다. 모두 같이 먹었다면 팀 방문 기준과 같은 값이 된다.
+  - 한 사람의 점심 기록 = 그 사람이 빠지지 않은 날의 팀 방문 + 따로 먹은 곳.
+  - 빠진 날: 개인 패스(`skip_today`), 다른 팀원이 알려 준 불참("지수님은 오늘 같이 안 먹어요" → `skip_today(member)`), 따로 먹은 곳 보고(`report_visit(member)`), 팀과 다른 지점에 남긴 피드백.
+  - 따로 알려 주지 않으면 팀 방문에 같이 간 것으로 본다. Slack 멤버는 처음 버튼을 누를 때 생기므로, 가입일로 판단하면 같이 다닌 사람을 새로 온 사람으로 잘못 볼 수 있기 때문이다.
+  - 팀은 가 봤지만 오늘 참여자 중 안 가 본 사람이 있으면 근거에 "지수님은 아직 안 가 봤어요"를 붙인다.
+  - 방문 빈도(f_freq), 탐험 풀, "N일 만에 다시 추천" 근거는 팀 방문 기준을 유지한다.
 
 ### 4.9 신호의 해석
 
@@ -164,7 +169,7 @@ $$P(i) \propto e^{s_i / T} \cdot C_r(i) \cdot C_g(i)$$
 
 ### 4.10 파라미터 튜닝
 
-τ, α, ε, T 등은 시뮬레이터(`jmc simulate`)로 가상 사용자 60일을 돌려 튜닝한다. 볼 지표는 다음과 같다.
+τ, α, ε, T 등은 시뮬레이터(`jmc simulate`)로 가상 사용자 60일을 돌려 튜닝한다 (구현 2026-12-13, `src/sim`). 볼 지표는 다음과 같다.
 
 - 같은 지점 재방문 간격 분포
 - 장르 연속 횟수
@@ -172,6 +177,14 @@ $$P(i) \propto e^{s_i / T} \cdot C_r(i) \cdot C_g(i)$$
 - 상위 5곳 점유율
 
 시뮬레이션 결과는 기본값의 근거로 문서화한다.
+
+**시뮬레이터 모델** (구현 2026-12-13)
+
+- 가상 팀원마다 숨은 효용이 있다: 지점 공통 품질 + 개인의 장르 선호 + 지점별 잡음 − 거리. 같은 곳을 최근에 먹었으면 효용이 줄어든다(질림, 반감 약 7일).
+- 근무일마다 팀원 일부(10%)가 빠지고, 빠진 사람 절반은 풀의 다른 곳에서 따로 먹는다. 실제 추천 엔진(`recommend`, 탐험 크레딧 포함)이 후보 N개를 내고, 팀은 참여자 평균 효용이 높은 후보를 주로(소프트맥스) 고른다. 참여자의 60%가 효용에 잡음을 더한 평점을 남긴다.
+- 지표에 더해 만족도(고른 곳의 평균 효용)와 그날 최고 지점의 효용(참고)을 보여 준다.
+- `--vary 파라미터=값,값`으로 한 파라미터의 여러 값을 같은 시드로 비교하고, `--runs`로 시드를 바꿔 평균 낸다. `--real-places`는 이 PC 팀의 실제 지점과 팀 알고리즘 설정으로 돌린다. `--report`는 지표와 점심 기록을 HTML로 남긴다.
+- 첫 결과(기본값, 가상 지점 25곳, 팀원 4명, 60일, 3회 평균): 재방문 간격 중앙값 약 8일, 상위 5곳 점유율 약 57%, 커버리지 약 99%, 같은 장르 최장 연속 3회. **바로 다음 날 같은 곳에 가는 경우가 실행마다 한 번쯤 생긴다**(어제 간 곳의 쿨타임 배수가 약 0.22라 "거의 안 나온다"보다 약하다). 기본값 조정은 아직 하지 않았다.
 
 ---
 
@@ -182,6 +195,8 @@ $$P(i) \propto e^{s_i / T} \cdot C_r(i) \cdot C_g(i)$$
 ### 5.1 점심 알림과 추천
 
 팀 채널에 카드를 올린다.
+
+- **시각** (결정 2026-12-13): 기본 12:00, 팀 설정 `lunchTime`으로 바꾼다. 근무일에만, 공휴일은 건너뛴다.
 
 ```
 🍚 오늘의 점메추 (12:00)
@@ -203,11 +218,14 @@ $$P(i) \propto e^{s_i / T} \cdot C_r(i) \cdot C_g(i)$$
 | ----------------------------------- | ----------------------------------------------------------- |
 | "2번", "오늘은 마라탕 감", "OO국밥" | 확정 (`confirm_choice`)                                     |
 | "중식 말고 다시"                    | 제약을 걸고 다시 뽑기                                       |
+| "지수님은 오늘 같이 안 먹어요", "<@지수> 오늘 휴가" | 그 팀원을 오늘 패스로 (`skip_today(member)`, 누구나) |
+| "지수님은 따로 마라탕 먹었대", "저 어제 따로 국밥 갔어요" | 그 사람이 따로 먹은 곳으로 기록 (`report_visit(member)`). 오늘이면 오늘 패스도 함께. 팀 확정으로는 처리하지 않는다. 지점이 분명하지 않으면 규칙은 추측하지 않고 LLM에 넘긴다 |
 | "오늘 도시락"                       | 개인 패스                                                   |
 | "그냥 김밥천국 가자"                | 목록 밖 지점: 검색해서 매칭하고 확정, 없으면 지점 등록 제안 |
 
 ### 5.2 점심 후 피드백
 
+- **시각** (결정 2026-12-13): 기본은 점심 안내 **1시간 30분 뒤**다. 점심 시각을 바꾸면 함께 움직인다. 간격(`feedbackDelayMinutes`, 10분~12시간)이나 고정 시각(`feedbackTime`)으로 바꿀 수 있다. 후기 질문은 점심 안내보다 뒤, 같은 날이어야 한다.
 - 팀원별 **DM**으로 보낸다. 채널보다 솔직한 평가를 얻기 쉽다.
 - 확정 결과로 미리 채운 질문을 보낸다.
 
@@ -217,9 +235,14 @@ $$P(i) \propto e^{s_i / T} \cdot C_r(i) \cdot C_g(i)$$
   → (네) ★1~5   태그: [맛있음] [짰음] [비쌈] [양 많음] [웨이팅]
   ```
 - 버튼만으로 끝나게 하고, 자연어 답장도 받는다.
-- **독촉하지 않는다.** 피드백은 필수가 아니다. pending은 다음 날 점심 알림 때 조용히 만료된다.
+- **후기 질문에 대한 답장은 피드백으로 간주한다** (결정 2026-12-13). 질문을 받은 뒤 DM으로 보낸 글은 그날 그 지점의 피드백으로 저장한다.
+  - 글은 그대로 메모(`note`)에 남긴다. LLM이 있으면 평점과 태그를 뽑고, 없으면 간단한 규칙으로 뽑는다("4점", "★★★★", "짰어요", "웨이팅", "양 많았어요" 등).
+  - "안 먹었어요", "따로 먹음", "패스"는 피드백 건너뛰기(`decline_feedback`)로 처리한다.
+  - 지점 이름만 보내면 실제로 간 곳으로 기록하고 평가 양식을 다시 보낸다. 확정되지 않은 날에는 먼저 어디서 먹었는지 묻는다.
+  - 답하고 나면 다음 DM은 평소처럼 처리한다. 질문은 다음 점심 카드가 올라갈 때 조용히 끝난다.
+- **독촉하지 않는다.** 피드백은 필수가 아니다. 후기 질문은 하루에 한 번만 보내고, 답하지 않은 팀원에게 다시 보내지 않는다. 관리자의 `/jmc feedback`도 이미 보낸 날에는 다시 보내지 않는다. MCP 안내문도 에이전트가 먼저 후기를 묻거나 재촉하지 않게 한다. pending은 다음 날 점심 알림 때 조용히 만료된다(MCP에서는 최근 3일까지 사용자가 원할 때 남길 수 있다, 8.2절).
 - 늦게 온 피드백("어제 거 별로였어")도 날짜를 해석해서 받는다.
-- 개인별로 피드백 DM 수신을 끌 수 있다.
+- 개인별로 피드백 DM 수신을 끌 수 있다(`feedback_dm` 설정). DM 안의 수신 거부 버튼은 두지 않는다 (결정 2026-12-13).
 
 ### 5.3 방문과 평가의 분리
 
@@ -256,7 +279,7 @@ Slack 채널 하나가 팀 하나다. 관리자가 미리 명단을 만들지 �
 - 환경변수 두 개: `SLACK_BOT_TOKEN`(`xoxb-…`), `SLACK_APP_TOKEN`(`xapp-…`, `connections:write`). 공개 URL은 필요 없다.
 - 앱은 [docs/slack-app-manifest.yaml](slack-app-manifest.yaml)로 만든다.
 - `/jmc connect <팀 이름>`으로 채널을 팀에 연결한다. 새 팀이면 실행한 사람이 관리자, 기존 팀이면 그 팀 관리자만 연결할 수 있다(이름만 있는 관리자는 본인 확인 후 연결).
-- `/jmc today`(카드 지금 올리기), `/jmc feedback`(피드백 DM 지금 보내기, 관리자), `/jmc help`. 그 밖의 텍스트는 멘션처럼 처리한다.
+- `/jmc time`(알림 시각 보기·바꾸기), `/jmc today`(카드 지금 올리기), `/jmc feedback`(후기 질문 지금 보내기, 관리자, 하루 한 번), `/jmc token`(개인 토큰), `/jmc login`(커넥터 로그인 코드), `/jmc help`. 그 밖의 텍스트는 멘션처럼 처리한다.
 - 답장 처리 순서: 짧은 답장 규칙(`2번`, 지점 이름, `다시`, `중식 말고 다시`, `패스`) → LLM(설정된 경우) → 안내. 규칙만으로도 점심 흐름은 동작한다.
 - 피드백 DM은 별점(라디오)과 태그(체크박스, 최대 10개)를 고른 뒤 *보내기*로 한 번에 저장한다. 확정 지점이 없으면 후보 버튼과 "다른 곳"으로 어디 갔는지 먼저 묻는다. DM에 지점 이름만 보내면 방문으로 기록하고 별점 양식을 다시 보낸다.
 
@@ -306,8 +329,8 @@ LLM은 후보 중에서 고르기만 하고, 확신이 없으면 null을 반환�
 
 | 맥락              | 노출 도구                                                          |
 | ----------------- | ------------------------------------------------------------------ |
-| 점심 카드 스레드  | confirm_choice, reroll_today, skip_today, search_places, add_place |
-| 피드백 DM         | report_visit, submit_feedback, search_places, undo                 |
+| 점심 카드 스레드  | confirm_choice, reroll_today, skip_today, report_visit, search_places, add_place, get_today |
+| 피드백 DM         | report_visit, skip_today, submit_feedback, decline_feedback, get_pending_feedback, search_places, undo, get_today, get_history, get_settings, update_settings |
 | 봇 멘션 / 일반 DM | 권한 내 전체                                                       |
 
 ### 6.5 안전장치
@@ -342,7 +365,8 @@ defineTool({
 
 | 도구                                  | 설명                                                                                               |
 | ------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `get_today`                           | 오늘 추천, 확정 지점과 확정한 멤버, 내 피드백 대기, 팀 피드백 응답 수                              |
+| `get_today`                           | 오늘 추천, 확정 지점과 확정한 멤버, 내 피드백 대기(`myPendingFeedback`), 팀 피드백 응답 수         |
+| `get_pending_feedback`                | 내가 아직 평가하지도 거절하지도 않은 최근 3일의 점심. 지점을 모르면 그날 후보를 준다               |
 | `search_places(query, filters?)`      | 이름·장르·표현으로 지점 찾기                                                                       |
 | `list_places(filters?, sort?, page?)` | 풀 목록                                                                                            |
 | `get_place(place_id)`                 | 속성(manual/estimated), 평점, 방문 이력, 쿨타임 상태                                               |
@@ -362,14 +386,15 @@ defineTool({
 | `open_today`                      | 오늘의 추천 카드 생성 (보통 스케줄러가 호출). 이미 있으면 그대로 둠     |
 | `reroll_today(constraints?)`      | 오늘 카드 다시 뽑기                                                     |
 | `confirm_choice(place_id)`        | 오늘 지점 확정 (버튼, "오늘은 ~감", 지점 이름 답변). 다시 호출하면 변경 |
-| `skip_today`                      | 개인 패스                                                               |
+| `skip_today(member?)`             | 개인 패스. `member`(이름, ID, Slack 멘션)를 주면 그 팀원이 오늘 같이 안 먹는다고 표시(팀원 누구나) |
 
 **방문과 피드백 (write)**
 
 | 도구                                                          | 설명                        |
 | ------------------------------------------------------------- | --------------------------- |
-| `report_visit(place_id, date?)`                               | 방문 기록, 확정된 방문 정정 |
+| `report_visit(place_id, date?, member?)`                      | 방문 기록, 확정된 방문 정정. `member`를 주면 그 사람이 따로 먹은 곳으로 기록(팀 방문은 그대로, 그 사람의 쿨타임에만 반영) |
 | `submit_feedback(place_id, date?, rating?, aspects[], note?)` | 개인 평가와 지점 속성 신호  |
+| `decline_feedback(date?)`                                     | 그날 점심 피드백 건너뛰기 (안 먹음, 따로 먹음). 모든 채널의 요청이 닫힘 |
 
 **지점 관리**
 
@@ -448,19 +473,52 @@ get_stats({
 
 예: A, B는 Slack으로, C는 Claude로 피드백.
 
-1. 스케줄러가 팀원별 `pending_feedback`을 만든다.
+1. 팀원별 피드백 요청(pending)이 생긴다.
 2. 어느 채널로 응답하든 같은 도구가 실행되고 그 멤버의 pending이 닫힌다.
 3. 같은 날 다른 채널로 다시 응답하면 수정으로 처리한다(같은 멤버, 지점, 날짜면 덮어쓰기).
 4. Slack 카드를 갱신해 **요약만** 보여준다. 예: "피드백 3명 · 평균 ★3.7 · 짰음 1". 누가 어떤 평가를 했는지, 어느 채널로 답했는지는 표시하지 않는다.
 5. 이벤트에 `source`를 기록한다.
 
+구현 (2026-12-13):
+
+- pending은 테이블에 저장하지 않고 **계산한다**. 최근 3일 중 점심이 있던 날(방문 기록이나 추천 카드가 있는 날, 오늘은 피드백 시각 이후)에서, 그 멤버가 평가했거나(어느 지점이든), 거절했거나(`decline_feedback`), 그날 패스한 날을 뺀다. 저장하는 것은 거절(`feedback_declines`)뿐이다. 스케줄러 없이도, Slack이 없는 팀에서도 같은 규칙이 적용된다.
+- 확정되지 않은 날은 지점 대신 그날 후보를 돌려준다. 멤버가 지점을 골라 평가하면 방문도 기록된다.
+- MCP 사용자는 `get_today`의 `myPendingFeedback`이나 `get_pending_feedback`으로 확인한다. 서버 안내문(instructions)이 대화 시작 때 물어보도록 안내한다.
+- Slack 피드백 DM은 이미 평가했거나 거절한 멤버에게 보내지 않는다. DM의 "안 먹음 / 따로" 버튼은 `decline_feedback`을 실행한다.
+- 도구 레지스트리에 실행 후 알림(`onExecuted`)을 두었다. 같은 서버 프로세스에서 MCP나 Slack으로 피드백이 들어오면 Slack 카드의 요약 줄을 다시 그린다. MCP·CLI에서 확정·다시 뽑기·패스를 해도 카드가 갱신된다. 별도 프로세스인 CLI에서 남긴 피드백은 다음 카드 갱신 때 반영된다.
+
 ### 8.3 사용자 식별
+
+**채널별 신원 확인과 신뢰 경계** (결정 2026-12-13)
+
+역할(`admin`/`member`)은 DB의 멤버 행에 있다. 도구는 실행 주체(actor)의 역할로 권한을 판단하고, actor는 어댑터가 채널마다 다음과 같이 정한다.
+
+| 채널 | 실행 주체를 정하는 방법 | 인증 |
+| --- | --- | --- |
+| Slack | Slack 사용자 ID → 연결된 멤버 (5.4절) | Slack이 보장 |
+| 원격 MCP (`/mcp`) | 개인 토큰 또는 OAuth access token → 발급받은 멤버 | 토큰 |
+| CLI 원격 모드 (`--server`) | 개인 토큰 → 발급받은 멤버 (원격 MCP와 같다) | 토큰 |
+| CLI, 로컬 `jmc mcp` | `config.json`의 `user` (`jmc init --user`), 또는 `--as <멤버>` | **없음** |
+
+- **서버 기기에 접근할 수 있는 사람이 서버 관리자다.** CLI는 인증하지 않고, `--as`로 어느 멤버로든 실행할 수 있다. 이 사람은 DB 파일, `config.json`, `secrets.json`을 직접 읽고 고칠 수 있으므로, CLI에 비밀번호를 두어도 실제로 막는 것이 없다.
+- 그래서 CLI의 관리자 검사(팀 설정, 다른 멤버의 토큰 발급 등)는 보안 장치가 아니라 실수를 막는 장치다. `jmc init`으로 팀을 만든 사람이 첫 관리자가 되고, 이후 CLI는 그 사람으로 실행된다.
+- **실제 보안 경계는 Slack과 원격 MCP다.** 팀원은 이 두 경로(CLI 원격 모드 포함)로만 들어오고, 그 경로에서는 Slack 계정이나 토큰으로 신원을 확인한다. 팀원에게 서버 기기의 셸 접근 권한을 주지 않는다.
+- 서버 기기에서는 누구나 `jmc token issue --user <이름>`이나 `jmc token login-code --user <이름>`으로 다른 멤버의 토큰과 로그인 코드를 만들 수 있다(`--as`로 관리자가 될 수 있으므로). 서버 기기의 OS 계정과 `$JMC_HOME`(Docker는 `jmc-data` 볼륨)을 운영자만 접근하게 둔다.
 
 - **개인 토큰** (기본): Slack `/jmc token` 또는 `jmc token issue`로 발급하고 MCP 설정에 넣는다.
   - 형식 `jmc_…`, 발급할 때 한 번만 보여 주고 DB에는 SHA-256 해시만 저장한다. 기본 유효 기간 90일(`--days 0`이면 무기한).
   - `jmc token list`, `jmc token revoke <ID 또는 앞부분>`. 본인 토큰은 본인이, 팀의 모든 토큰은 관리자가 폐기할 수 있다.
   - 멤버가 비활성이 되면 그 멤버의 토큰은 바로 쓸 수 없다. 멤버를 삭제하면 토큰도 지운다.
-- **OAuth**: claude.ai나 ChatGPT 커넥터에 원격 MCP로 붙일 때의 정석. 구현량이 늘어 선택 기능으로 둔다.
+- **OAuth**: claude.ai나 ChatGPT 커넥터에 원격 MCP로 붙일 때의 정석. 공개 주소(`server.public_url`, https)를 설정하면 켜진다.
+  - JMC가 직접 인가 서버가 된다. MCP SDK의 OAuth 라우터로 메타데이터(RFC 8414, RFC 9728), 동적 클라이언트 등록(RFC 7591), PKCE(S256), 토큰·폐기 엔드포인트를 제공한다.
+  - **로그인**: 비밀번호가 없다. 연결 화면에서 다음 중 하나로 로그인한다.
+    - **Slack으로 로그인** (결정 2026-12-13): Sign in with Slack(OpenID Connect). Slack 앱의 Client ID와 Client Secret(`slack.client_id`, `slack.client_secret`)을 설정하고 Slack 앱에 리디렉션 URL `<공개 주소>/oauth/slack/callback`을 등록하면 버튼이 생긴다. Slack이 알려 준 사용자 ID에 연결된 활성 멤버로 로그인한다. 연결된 멤버가 없으면 채널에서 `/jmc`나 카드 버튼을 한 번 써서 계정을 연결하라고 안내한다. state와 nonce를 확인하고, ID 토큰은 Slack 토큰 엔드포인트에서 TLS로 직접 받으므로 서명 대신 `iss`, `aud`, `nonce`, `exp`를 검사한다.
+    - Slack `/jmc login`(또는 `jmc token login-code`)으로 받은 일회용 코드(`ABCD-1234`, 10분, 한 번만)나 개인 토큰.
+  - 연결 화면의 공통 사항: 화면에 요청한 앱 이름과 이동할 주소(예: claude.ai)를 보여 주고, 직접 시작한 연결이 아니면 입력하지 말라고 안내한다. 로그인 시도는 IP당 10분에 20번으로 제한한다.
+  - **토큰**: access token(`jmca_…`, 1시간)과 refresh token(`jmcr_…`, 90일, 갱신할 때마다 둘 다 교체). 연결 하나가 `api_tokens`의 `kind=oauth` 행이 되어 `jmc token list`에 앱 이름으로 보이고 `jmc token revoke`로 끊는다. 멤버가 비활성이 되면 바로 끊긴다.
+  - `/mcp`는 OAuth access token과 개인 토큰을 모두 받는다. 인증이 없으면 401과 함께 `WWW-Authenticate`의 `resource_metadata`로 메타데이터 위치를 알려 준다.
+  - 인가 코드와 로그인 진행 상태는 메모리에 둔다(5~10분). 서버가 재시작되면 진행 중이던 연결만 다시 하면 된다.
+  - 클라이언트 등록은 동적으로 받되(MCP 커넥터의 표준 방식), **돌아갈 주소(redirect_uri)의 호스트가 허용 목록에 있어야 한다** (결정 2026-12-13). 기본 허용 목록은 `claude.ai`, `claude.com`, `chatgpt.com`, `openai.com`(하위 도메인 포함)과 로컬 앱용 `localhost`, `127.0.0.1`, `[::1]`이다. `server.oauth_redirect_hosts`(`JMC_OAUTH_REDIRECT_HOSTS`, 쉼표 구분, `*`면 모두)로 바꾼다. 목록에 없으면 등록이 `invalid_client_metadata`로 거부되고, 목록이 바뀐 뒤 예전에 등록된 앱은 연결 화면에서 막는다. 실제 권한은 여전히 멤버가 로그인해야 생긴다.
 - MCP로만 쓰는 팀원은 관리자가 `add_member`로 추가하고 `jmc token issue --user <이름>`으로 토큰을 만들어 준다. 토큰이 그 멤버에 묶인다.
 - Slack 계정과 멤버의 연결은 5.4절.
 
@@ -469,7 +527,7 @@ get_stats({
 구현 (2026-12-13):
 
 - `jmc mcp`: stdio MCP. `--server` 없이 실행하면 이 PC의 DB에 설정의 멤버(`--as`로 변경)로 붙는다. 개인용이나 서버 PC에서 쓴다.
-- `jmc mcp --server <원격 /mcp 주소> --token <토큰>`(또는 `JMC_TOKEN`): stdio 프록시. 별도 HTTP API를 두지 않고 원격 서버의 MCP 엔드포인트로 도구 목록과 호출을 그대로 전달한다.
+- `jmc mcp --server <원격 서버 주소> --token <토큰>`(또는 `remote.server`/`remote.token`, `JMC_SERVER`/`JMC_TOKEN`): stdio 프록시. 주소에 경로가 없으면 `/mcp`를 붙인다. 별도 HTTP API를 두지 않고 원격 서버의 MCP 엔드포인트로 도구 목록과 호출을 그대로 전달한다. 서버 재시작을 견딘다(11.4절).
 - `jmc serve --mcp-http [--port 8787] [--host 127.0.0.1]`: 원격 MCP(Streamable HTTP, `/mcp`). 상태 없는(stateless) 모드로 요청마다 `Authorization: Bearer <토큰>`을 확인하고 그 멤버로 실행한다. `/healthz`는 상태 확인용이다. 기본은 127.0.0.1에만 열고, 외부에 열 때는 HTTPS 프록시 뒤에 둔다.
 - 도구는 레지스트리 전체를 그대로 노출한다. `readOnlyHint`, `destructiveHint`를 붙이고, 결과는 한국어 요약과 JSON을 함께 준다. 2단계 확인이 필요하면 `structuredContent`에 `requires_confirmation`, `token`, `summary`를 담아 돌려준다.
 
@@ -490,13 +548,26 @@ get_stats({
 jmc <그룹> <동작> [인자] [옵션]
 
   --team <name>   대상 팀 (init에서는 만들 팀 이름)
-  --as <member>   다른 멤버로 실행 (로컬 테스트용)
+  --as <member>   다른 멤버로 실행 (서버 기기 관리용, 인증 없음. 8.3절)
   --json          JSON 출력
   --yes, -y       2단계 확인 건너뛰기
   --config <path> 설정 파일 (기본: $JMC_HOME/config.json, JMC_HOME 기본값 ~/.jmc)
-  --server <url>  원격 서버 모드 (미구현)
-  --token <t>     원격 인증 (미구현)
+  --server <url>  원격 서버로 실행 (remote.server, JMC_SERVER)
+  --token <t>     원격 서버용 개인 토큰 (remote.token, JMC_TOKEN)
 ```
+
+- **대화형 첫 설정** (결정 2026-12-13): Codex나 Claude Code처럼, 설정이 없는 PC에서 `jmc`만 치거나 `jmc init`을 옵션 없이 실행하면 어떻게 쓸지부터 묻는다.
+  1. **팀 서버에 연결**: 서버 주소와 개인 토큰(Slack `/jmc token`)을 받아 연결을 확인하고 `remote.server`, `remote.token`에 저장한다(원격 모드). DB는 만들지 않는다.
+  2. **이 PC를 팀 서버로**: 팀 이름, 내 이름(첫 관리자), 시간대 → LLM(쓰지 않음/Anthropic/OpenAI/Ollama, 키와 모델) → 카카오 키와 팀 위치 주소 → Slack 봇·앱 토큰 → 외부 접속 주소. 비밀 값은 입력을 숨기고, 건너뛴 항목은 나중에 `jmc config set`으로 넣는다.
+  3. **혼자 써 보기**: 2에서 Slack과 외부 주소 질문을 뺀 것.
+  - 터미널이 아니면(파이프, Docker 비대화형) 묻지 않고 `--team`/`--user` 또는 `config set`을 안내한다. 질문 흐름은 `src/adapters/cli/setup.ts`에 있고 테스트는 대본을 넣은 프롬프터로 한다.
+- **원격 모드** (구현 2026-12-13): `--server`(또는 `remote.server`, `JMC_SERVER`)가 있으면 도구 기반 명령(`today`, `pick`, `place …`, `feedback …`, `settings …`, `stats`, `undo`, `tool` 등)을 원격 서버의 `/mcp`로 보낸다. 별도 HTTP API는 없고 MCP의 도구 호출을 그대로 쓴다. 서버는 도구 결과를 `structuredContent`(`{tool, result, event_id}`)로도 돌려주고, CLI는 그것으로 로컬과 같은 형식으로 출력한다.
+  - 토큰의 주인으로 실행된다. `--as`, `--team`은 쓸 수 없다. 2단계 확인은 로컬과 같다(`[y/N]` 또는 `--yes`).
+  - 팀원 PC 설정: `jmc config set remote.server https://<서버 주소>`, `jmc config set remote.token`(입력을 숨겨서 물어봄). `jmc init` 없이 쓸 수 있다. `jmc doctor`가 연결을 확인한다.
+  - DB를 직접 다루는 명령(`init`, `serve`, `token`, `team`, `location`, `log`, `llm`)은 서버 기기 전용이고, 원격 모드에서는 안내와 함께 거부한다.
+  - 원격 모드의 이벤트 출처는 `mcp`로 남는다.
+  - `jmc mcp`도 같은 설정을 쓴다. `remote.server`가 있으면 stdio 프록시가 된다.
+- CLI 옵션 설명은 한국어로 보여 준다. 도구 스키마의 설명은 LLM·MCP용 영어로 두고, CLI는 필드별 한국어 설명표(`src/adapters/cli/options.ts`)를 쓴다.
 
 - `<place>`는 ID 또는 이름. 모호하면 터미널에서는 선택, 비대화형에서는 후보와 함께 에러.
 - 파괴적 명령은 `[y/N]` 프롬프트. 비대화형에서는 `--yes` 없으면 거부.
@@ -508,15 +579,16 @@ jmc <그룹> <동작> [인자] [옵션]
 **운영 (CLI 전용)**
 
 ```bash
-jmc init --team <팀> --user <이름> [--db <경로>] [--timezone Asia/Seoul]
+jmc init                                   # 대화형 첫 설정 (9.1절). `jmc`만 쳐도 설정이 없으면 시작
+jmc init --team <팀> --user <이름> [--db <경로>] [--timezone Asia/Seoul]   # 비대화형
 jmc doctor                                 # 키, DB, Slack, 스케줄러 점검
-jmc serve [--no-slack] [--no-scheduler] [--mcp-http --port 8787 --host 127.0.0.1]
+jmc serve [--no-slack] [--no-scheduler] [--mcp-http --port 8787 --host 127.0.0.1 --public-url <https 주소>]
           [--llm-provider <p>] [--llm-model <m>] [--two-stage auto|on|off]
 jmc mcp [--server <url> --token <t>]       # stdio MCP (로컬 DB 또는 원격 프록시)
 jmc llm test [메시지] [--context card|dm|mention] [--two-stage on]   # 파싱만, 실행 안 함
 jmc config list | get <key> [--show] | set <key> [value] [--stdin] | unset <key>
-jmc migrate
-jmc backup [file] | jmc restore <file>
+jmc backup [file]                          # SQLite 온라인 백업. 서버가 켜져 있어도 됨. 기본 $JMC_HOME/backups/jmc-날짜-시각.db
+jmc restore <file> [-y]                    # 서버를 멈추고 실행. 지금 DB는 *-before-restore.db로 자동 백업, 오래된 백업은 열 때 마이그레이션
 ```
 
 **팀, 멤버, 토큰 (admin. 멤버 명령은 7.2절 팀원 관리 도구와 같다. 팀과 토큰은 CLI 전용)**
@@ -529,6 +601,7 @@ jmc member add <user> [--role admin|member] [--slack <userId>]
 jmc member remove <user>                                  # 기록이 있으면 비활성
 jmc member role <user> admin|member
 jmc token issue [--user <u>] [--days 90] [--label <메모>]   # 다른 멤버 것은 관리자
+jmc token login-code [--user <u>]                         # 커넥터 연결 화면용 일회용 코드
 jmc token list [--all] | jmc token revoke <id>
 ```
 
@@ -551,9 +624,9 @@ jmc place import [--radius 700] [--dry-run]
 jmc place edit <place> [--genre] [--price-min] [--price-max] [--hours] [--note] [--clear price-min,hours]
 jmc place remove <place> [--reason]
 jmc place restore <place>
-jmc place purge <place>                    # CLI 전용, admin
-jmc place export [--format csv|json]
-jmc place load <file> [--dry-run]
+jmc place purge <place>                    # CLI·서버 기기 전용, admin. 방문·피드백·밴까지 영구 삭제, 지점 이름을 다시 입력해 확인
+jmc place export [--format csv|json] [--output <file>] [--include-removed]   # 서버 기기 전용. CSV는 엑셀용 BOM 포함
+jmc place load <file> [--dry-run]          # CSV·JSON(export 형식 또는 list_places 결과). add_place로 하나씩 추가해 이벤트 로그·되돌리기가 남음. 같은 이름은 건너뜀. 원격 모드 가능
 ```
 
 **밴**
@@ -582,6 +655,8 @@ jmc explain <place>
 jmc visit <place> [--date yesterday|YYYY-MM-DD]
 jmc feedback <place> [--rating 4] [--tag salty,pricey,waiting] [--note] [--date]   # = feedback add
 jmc feedback list [--date]
+jmc feedback pending                       # 아직 피드백을 안 남긴 점심
+jmc feedback decline [--date]              # 그날은 피드백 건너뛰기
 jmc history [--scope team|me] [--period 7d|30d|90d|365d|all]
 ```
 
@@ -592,7 +667,8 @@ jmc stats [--scope team|me] [--place <place>] [--period …] [--metrics …]
 jmc settings show [--scope team|me]
 jmc settings set <key> <value> [--scope team|me]
 #   me: temperature, max_distance, budget, feedback_dm
-#   team: lunch_time, feedback_time, workdays(mon-fri), recommend_count, max_distance, algo.<파라미터>
+#   team: lunch_time, feedback_delay_minutes(기본 90), feedback_time(고정, 비우면 간격 사용),
+#         workdays(mon-fri), recommend_count, max_distance, algo.<파라미터>
 ```
 
 **기록과 되돌리기**
@@ -605,17 +681,16 @@ jmc undo [event_id]
 **개발과 튜닝 (CLI 전용)**
 
 ```bash
-jmc simulate --days 60 [--users 4] [--seed 1] [--params params.yaml] [--report out.html]
-jmc notify test lunch|feedback [--to me]
+jmc simulate [--days 60] [--users 4] [--seed 1] [--runs 3] [--places 25] [--count 3]
+             [--real-places] [--params <파일>] [--vary <파라미터=값,값>] [--report out.html]   # 4.10절
 jmc tools [--json]                         # 도구 목록과 스키마
 jmc tool <name> [json]                     # 도구를 JSON 입력으로 직접 호출
-jmc llm eval [--model <모델>] [--set <평가세트>]   # 파싱 정확도 평가 (12.6절)
 ```
 
 ### 9.3 사용 예
 
 ```bash
-jmc init --team 우리팀 --user 홍길동
+jmc init                                   # 또는 jmc init --team 우리팀 --user 홍길동
 jmc location set "서울 강남구 테헤란로 123"
 jmc place import --radius 700 --dry-run
 jmc place import --radius 700 -y
@@ -629,7 +704,9 @@ jmc feedback 김밥 --rating 4 --tag cheap
 
 ## 10. 스케줄러와 설정
 
-- **팀별**: 점심 시각, 피드백 시각, 근무 요일, 공휴일 건너뛰기, 시간대.
+- **팀별**: 점심 시각(기본 12:00), 후기 질문 시각(기본 점심 90분 뒤, 간격이나 고정 시각), 근무 요일, 공휴일 건너뛰기, 시간대.
+- 알림 시각은 관리자가 바꾼다. Slack `/jmc time`(보기는 누구나), `jmc settings set lunch_time 11:30 --scope team`, 자연어("점심 알림 11시 반으로 바꿔줘", LLM 필요). 팀 설정이라 2단계 확인을 거친다.
+  - `/jmc time 11:30` · `/jmc time 후기 2시간 뒤` · `/jmc time 후기 13:30` · `/jmc time 후기 기본`. "1시 반"처럼 오전/오후가 없는 1~6시는 오후로 읽는다.
 - **개인별**: 모험 지수(T), 최대 거리, 선호 가격대, 피드백 DM 수신 여부.
 - 추천은 발송 시각에 계산한다.
 - pending 피드백은 다음 날 점심 알림 시 만료한다.
@@ -698,6 +775,24 @@ jeommechu/
 - **스케줄러 놓침 복구**: 재시작 시 오늘 세션 상태를 확인해 마감 전이면 늦게라도 보내고, 지났으면 건너뛴다.
 - **백업**: `jmc backup`에 더해 Litestream 연속 백업을 선택지로 문서화한다.
 
+### 11.4 운영 형태
+
+"셀프호스팅"은 팀이 자기 기기나 서버에서 돌린다는 뜻이고, 개인 노트북에서 돌리는 것을 전제로 하지 않는다.
+
+- **서버 1대**: 항상 켜져 있는 팀 기기 한 대가 `jmc serve`를 돌리고 DB를 가진다. 사무실 미니 PC, NAS, 라즈베리 파이, 저렴한 VPS 등이다.
+- **팀원**: Slack, 원격 MCP(`jmc mcp --server`, 또는 `/mcp`에 직접 연결), CLI 원격 모드(`remote.server`)로 쓴다. 팀원 PC에는 DB가 없다.
+- **로컬 `jmc mcp`**: 혼자 쓰거나 서버 기기에서 관리할 때만 쓴다.
+- **서버 기기 접근 = 관리자 권한**: CLI와 로컬 `jmc mcp`는 인증이 없다. 서버 기기의 셸과 `$JMC_HOME`은 운영자만 접근하게 둔다 (8.3절).
+- 서버가 꺼지면 Slack 카드, 피드백 DM, 원격 MCP가 모두 멈춘다. 점심 시각을 놓쳐도 피드백 시각 전에 다시 켜지면 그날 카드를 올린다.
+- Slack은 Socket Mode라 서버에 공개 주소가 필요 없다. 원격 MCP를 사무실 밖에서 쓰려면 HTTPS 터널이나 리버스 프록시가 필요하다.
+
+구현 (2026-12-13):
+
+- **Docker**: `Dockerfile`(node:24-slim 2단계 빌드, `JMC_HOME=/data`, `JMC_SECRET_STORE=file`, 사용자 `node`)과 `compose.yaml`(`restart: unless-stopped`, 볼륨 `jmc-data:/data`, 포트 `127.0.0.1:8787`, `/healthz` 헬스체크, 호스트 Ollama용 `host.docker.internal`). 키는 `.env`(선택)나 `docker compose run --rm jmc config set <키>`로 넣는다.
+- 기본 명령은 `serve --mcp-http --host 0.0.0.0`이다. Slack 토큰이 있으면 Slack과 스케줄러도 함께 뜬다. 설정이 없으면 컨테이너가 오류로 종료되므로 먼저 `docker compose run --rm jmc init`을 실행한다.
+- Docker 없이 돌릴 때는 README의 systemd 예시를 쓴다(미검증). Windows는 Docker Desktop을 로그인 시 시작하게 두는 방식을 권한다.
+- **원격 프록시 복원력**: 프록시는 시작할 때 서버에 붙지 않고 첫 요청 때 연결한다. 실패하면 연결을 버리고 한 번 다시 시도한다. 서버가 꺼져 있으면 도구 목록은 로컬 레지스트리 목록으로 대신하고, 호출은 "JMC 서버에 연결할 수 없어요" 오류 결과를 돌려준다. 토큰이 거부되면 새로 발급하라고 안내한다. 서버가 다시 켜지면 클라이언트를 재시작하지 않고 이어서 쓴다.
+
 ---
 
 ## 12. LLM 설정
@@ -745,6 +840,12 @@ CLI 옵션 > 환경변수 > 프로그램 설정 (OS 키체인 또는 설정 파�
 | `kakao.api_key`     | `KAKAO_REST_API_KEY`    | ✓    |
 | `slack.bot_token`   | `SLACK_BOT_TOKEN`       | ✓    |
 | `slack.app_token`   | `SLACK_APP_TOKEN`       | ✓    |
+| `server.public_url` | `JMC_PUBLIC_URL`        |      |
+| `server.oauth_redirect_hosts` | `JMC_OAUTH_REDIRECT_HOSTS` | |
+| `slack.client_id`   | `SLACK_CLIENT_ID`       |      |
+| `slack.client_secret` | `SLACK_CLIENT_SECRET` | ✓    |
+| `remote.server`     | `JMC_SERVER`            |      |
+| `remote.token`      | `JMC_TOKEN`             | ✓    |
 
 ```bash
 jmc config set anthropic.api_key  # 값을 비우면 입력을 숨겨서 물어봄
@@ -771,7 +872,7 @@ jmc config unset anthropic.api_key
 
 ### 12.5 로컬 모델 (Ollama)
 
-JMC의 LLM 작업은 범위가 좁다(짧은 한국어 메시지, 맥락별 도구 4~6개, 코드가 좁힌 지점 후보). 그래서 범용으로 Haiku급인 30B급까지 갈 필요 없이, 도구 호출을 잘하는 8~14B급으로 충분할 것으로 본다. 실제 적합성은 12.6절 평가 세트로 확인한다.
+JMC의 LLM 작업은 범위가 좁다(짧은 한국어 메시지, 맥락별 도구 4~6개, 코드가 좁힌 지점 후보). 그래서 범용으로 Haiku급인 30B급까지 갈 필요 없이, 도구 호출을 잘하는 8~14B급으로 충분할 것으로 본다. 실제 적합성은 `jmc llm test`로 예문을 넣어 보며 확인한다.
 
 **VRAM 추정 (Q4 양자화 기준, 대략치)**: 가중치 ≈ 파라미터 수 × 약 0.6바이트 + KV 캐시와 오버헤드 1~2GB.
 
@@ -801,9 +902,7 @@ JMC의 LLM 작업은 범위가 좁다(짧은 한국어 메시지, 맥락별 도�
 
 ### 12.6 파싱 평가 세트
 
-- 실제 Slack 메시지 같은 예시(약 100개)와 기대하는 도구 호출을 정답으로 둔다.
-- `jmc llm eval --model <모델>`로 모델별 정확도를 비교한다.
-- 프롬프트나 도구 설명을 바꿀 때 회귀 테스트로도 쓴다.
+만들지 않는다 (결정 2026-12-13). 규칙 파서와 LLM 경로는 단위·통합 테스트로 확인하고, 모델 적합성은 `jmc llm test`로 직접 본다.
 
 ---
 
@@ -822,6 +921,21 @@ JMC의 LLM 작업은 범위가 좁다(짧은 한국어 메시지, 맥락별 도�
 | 2026-12-13 | 팀원 관리             | 멤버 추가·역할·삭제를 레지스트리 도구로 두어 MCP에서 자연어로 쓴다. 팀 생성·토큰은 CLI 전용                | 7.2절, 9.2절 |
 | 2026-12-13 | Slack 연결 방식       | 봇 모드(Bolt Socket Mode, 봇 토큰 + 앱 토큰). 웹훅은 버튼·답장을 받을 수 없어 쓰지 않음                    | 5.5절        |
 | 2026-12-13 | Slack 팀원 등록       | 채널=팀. 처음 반응하면 자동 등록, 설치자는 admin, 같은 이름 미연결 멤버는 본인 확인 후 연결, 멘션으로 관리자 추가, 채널을 나가면 비활성 | 5.4절        |
+| 2026-12-13 | 따로 먹은 곳 답장     | "OO님은 따로 XX 먹었대"는 규칙이 먼저 잡아 `report_visit(member)`로 기록(확정으로 새지 않게 사람 이야기는 지점 이름 답장에서 제외). 카드 스레드 도구에 report_visit, DM 도구에 skip_today 추가 | 5.1, 6.4절   |
+| 2026-12-13 | 개인별 쿨타임         | 참여자마다 자기 점심 기록(빠지지 않은 팀 방문 + 따로 먹은 곳)으로 쿨타임을 계산해 기하평균. 다른 팀원의 불참 보고(`skip_today(member)`), 따로 먹은 곳(`report_visit(member)`), "OO님은 아직 안 가 봤어요" 근거 | 4.8절        |
+| 2026-12-13 | 대화형 첫 설정        | `jmc`/`jmc init`이 설정 없을 때 "팀 서버에 연결 / 이 PC를 서버로 / 혼자 써 보기"를 묻고 차례로 설정 | 9.1절        |
+| 2026-12-13 | 시뮬레이터            | `jmc simulate`: 가상 팀원·지점으로 실제 추천 엔진을 돌려 4.10절 지표를 냄. `--vary`로 파라미터 비교 | 4.10절       |
+| 2026-12-13 | 데이터 이동           | `backup`/`restore`(복원 전 자동 백업), `place export`/`load`(CSV·JSON), `place purge`(관리자, 되돌릴 수 없음) | 9.2절        |
+| 2026-12-13 | 범위에서 제외 2       | `jmc llm eval`(파싱 평가 세트), `migrate`(DB를 열 때 자동 적용), `team show`, `notify test`는 만들지 않는다 | 9.2, 12.6절  |
+| 2026-12-13 | CLI 원격 모드         | `--server`/`remote.server`가 있으면 도구 기반 명령을 원격 `/mcp`로 보냄(토큰 주인으로 실행). DB 명령은 서버 기기 전용 | 9.1절        |
+| 2026-12-13 | OAuth 로그인·허용 목록 | 연결 화면에 'Slack으로 로그인'(OIDC) 추가. 클라이언트 redirect 호스트 허용 목록(기본 Claude·ChatGPT·로컬) | 8.3절        |
+| 2026-12-13 | 범위에서 제외         | 영업시간 필터, 피드백 DM 수신 거부 버튼은 만들지 않는다(개인 쿨타임은 같은 날 다시 넣기로 함, 4.8절) | 4.2, 5.2, 14.3절 |
+| 2026-12-13 | 신뢰 경계             | CLI·로컬 MCP는 인증 없음: 서버 기기 접근이 곧 관리자 권한. 보안 경계는 Slack과 원격 MCP(토큰). CLI 관리자 검사는 실수 방지용 | 8.3절        |
+| 2026-12-13 | Slack 알림 시각       | 점심 안내·추천 기본 12:00, 후기 질문 기본 점심 90분 뒤(간격 또는 고정 시각). 관리자가 `/jmc time` 등으로 변경 | 5.1, 5.2, 10장 |
+| 2026-12-13 | 후기 답장             | 후기 질문에 대한 DM 답장을 그 점심의 피드백으로 저장(메모 + 평점·태그 추출). 질문은 하루 한 번, 독촉 없음 | 5.2절        |
+| 2026-12-13 | 팀원별 피드백 요청    | pending을 저장하지 않고 계산(최근 3일, 점심이 있던 날 − 평가·거절·패스). 거절만 저장. 채널과 무관하게 닫힘 | 8.2절        |
+| 2026-12-13 | OAuth 커넥터          | JMC가 인가 서버(SDK 라우터, 동적 등록, PKCE). 로그인은 Slack `/jmc login` 일회용 코드나 개인 토큰. 연결은 `api_tokens`의 oauth 행 | 8.3절        |
+| 2026-12-13 | 운영 형태             | 항상 켜진 팀 기기 1대가 서버(`jmc serve`, DB), 팀원은 Slack과 원격 MCP로 사용. 개인 노트북 호스팅은 전제로 하지 않음 | 11.4절       |
 
 ### 13.2 데이터로 정할 항목
 
@@ -830,7 +944,7 @@ JMC의 LLM 작업은 범위가 좁다(짧은 한국어 메시지, 맥락별 도�
 | 항목                                     | 결정 방법               |
 | ---------------------------------------- | ----------------------- |
 | 알고리즘 파라미터 기본값 (τ, α, ε, T 등) | 시뮬레이터 (4.10절)     |
-| 로컬 모델 권장 목록                      | 파싱 평가 세트 (12.6절) |
+| 로컬 모델 권장 목록                      | `jmc llm test`로 사용자가 확인 |
 
 ---
 
@@ -855,25 +969,27 @@ JMC의 LLM 작업은 범위가 좁다(짧은 한국어 메시지, 맥락별 도�
 | 키 관리 (OS 키체인, `secrets.json` 대체, `jmc config`) | 완료, 단위 테스트. Windows 키체인 동작 확인 | `src/keys.ts` |
 | 개인 토큰 (`jmc token`, Slack `/jmc token`) | 완료, 통합 테스트 | `src/services/tokens.ts` |
 | MCP (stdio 로컬, stdio 원격 프록시, Streamable HTTP + Bearer 토큰) | 완료. 테스트와 빌드한 CLI로 세 방식 모두 확인. **Claude/Codex 클라이언트에서는 미검증** | `src/adapters/mcp` |
+| 원격 프록시 지연 연결·재시도, 서버 꺼짐 안내 | 완료. 테스트와 Docker 컨테이너 중지·재시작·자동 재시작으로 확인 | `src/adapters/mcp` |
+| 팀원별 피드백 요청 (`get_pending_feedback`, `decline_feedback`, Slack 카드 요약·DM 대상 필터) | 완료, 통합 테스트 | `src/services/feedback.ts` |
+| 알림 시각 설정(점심 + 90분 기본, `/jmc time`), 후기 답장 → 피드백, 하루 한 번 발송 | 완료, 단위·통합 테스트(LLM은 가짜 모델) | `src/domain/settings.ts`, `src/adapters/slack` |
+| CLI 원격 모드, CLI 옵션 한국어 설명 | 완료, 통합 테스트 + 로컬 서버로 수동 확인 | `src/adapters/cli/remote.ts`, `options.ts` |
+| 'Slack으로 로그인', OAuth 앱 허용 목록 | 완료, 통합 테스트(Slack은 가짜 응답. 실제 Slack 앱으로는 미확인) | `src/adapters/mcp/oauth.ts` |
+| OAuth 인가 서버 (메타데이터, 동적 등록, 로그인 화면, PKCE, 갱신·폐기), `/jmc login`, `jmc token login-code` | 완료. HTTP 흐름 전체를 테스트하고 빌드한 CLI와 브라우저로 로그인 화면 확인. **claude.ai·ChatGPT 실제 연결은 미검증**(공개 https 주소 필요) | `src/adapters/mcp` |
+| Docker 배포 (`Dockerfile`, `compose.yaml`, `.env.example`) | 완료. 로컬 Docker에서 빌드·init·토큰·헬스체크·자동 재시작 확인. arm64(라즈베리 파이)는 미검증 | 저장소 루트 |
 | 카카오 지도 (주변 일괄 수집, 키워드 검색, 주소 변환) | 작성, **실제 API 미검증** (키 필요) | `src/providers/map` |
 | CLI (9장 대부분) | 완료 | `src/adapters/cli` |
+| 개인별 쿨타임, 불참·따로 먹은 곳 보고, "아직 안 가 봤어요" 근거 | 완료, 단위·통합 테스트 | `src/core/score.ts`, `src/services/recommendation.ts` |
+| 대화형 첫 설정 (`jmc`, `jmc init`) | 완료, 대본 프롬프터로 흐름 테스트. **실제 터미널 입력은 미확인** | `src/adapters/cli/setup.ts` |
+| `jmc simulate` | 완료, 단위 테스트. 기본값 조정은 안 함(4.10절) | `src/sim` |
+| `backup`/`restore`, `place export`/`load`/`purge` | 완료, 빌드한 CLI로 수동 확인 | `src/services/transfer.ts` |
 
 ### 14.2 아직 없는 것
 
-- 피드백 DM 수신 거부 버튼 (지금은 `jmc settings set feedback_dm false`)
-- CLI 전역 원격 모드 (`--server`, `--token`: 일반 명령을 원격 서버로 보내기). MCP만 원격 프록시가 된다
-- OAuth (claude.ai·ChatGPT 커넥터용), 대화형 `jmc init` LLM 설정 단계
-- 팀원별 `pending_feedback` (8.2절). 지금은 DM 발송 여부만 세션에 남긴다
-- `jmc llm eval` (파싱 평가 세트)
-- 시뮬레이터 (`jmc simulate`)
-- `migrate`(열 때 자동 적용됨), `backup/restore`, `team show`, `place purge/export/load`, `notify test`
-- 영업시간 필터 (`hours`는 자유 텍스트로만 저장)
-- 개인 방문(팀과 따로 간 곳)의 개인 쿨타임 반영
-- CLI 옵션 설명 일부가 도구 스키마의 영어 설명을 그대로 씀
+- 없음. 남은 확인 항목은 14.1 표의 "미검증" 표시를 본다.
 
 ### 14.3 구현하며 정한 세부 사항
 
-- 지점 쿨타임과 방문 빈도는 팀 방문(하루 하나)만 쓴다.
+- 방문 빈도와 탐험 풀은 팀 방문(하루 하나)만 쓴다. 쿨타임은 참여자별 기록의 기하평균이다(4.8절).
 - 피드백 태그 중 `price`, `wait`만 지점 공유 신호(`aspectSignal`, 반감기 90일)로 점수에 반영한다. 맛은 평점으로만 반영해 이중 계산을 피한다.
 - 평점 근거("평점 4.0")는 실제 평가가 있는 지점에만 표시한다.
 - 팀 온도는 온도를 설정한 참여자들의 평균, 없으면 팀 `algo.temperature`.

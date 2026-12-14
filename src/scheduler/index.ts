@@ -2,7 +2,12 @@ import { Cron } from "croner";
 import Holidays from "date-holidays";
 import { isNotNull } from "drizzle-orm";
 import type { DateStr } from "../core";
-import { resolveTeamSettings, type TeamSettings, type WEEKDAYS } from "../domain/settings";
+import {
+  feedbackTimeOf,
+  resolveTeamSettings,
+  type TeamSettings,
+  type WEEKDAYS,
+} from "../domain/settings";
 import { getSession } from "../services/recommendation";
 import type { DB } from "../store/db";
 import { type Team, teams } from "../store/schema";
@@ -44,7 +49,8 @@ export type Job = "lunch" | "feedback";
 
 /**
  * Lunch card: from lunchTime until feedbackTime, once (a late start still posts it).
- * Feedback DMs: from feedbackTime until the end of the day, once, only if a card went out.
+ * Feedback DMs: from the feedback time (default lunch + 90 min) until the end of the day, once,
+ * only if a card went out. Members who don't answer are never asked again (no reminders).
  */
 export function dueJobs(input: {
   settings: TeamSettings;
@@ -57,10 +63,10 @@ export function dueJobs(input: {
   if (!s.workdays.includes(clock.weekday)) return [];
   if (s.skipHolidays && input.holiday) return [];
   const jobs: Job[] = [];
-  if (!input.cardPosted && clock.time >= s.lunchTime && clock.time < s.feedbackTime)
+  const feedbackTime = feedbackTimeOf(s);
+  if (!input.cardPosted && clock.time >= s.lunchTime && clock.time < feedbackTime)
     jobs.push("lunch");
-  if (input.cardPosted && !input.feedbackSent && clock.time >= s.feedbackTime)
-    jobs.push("feedback");
+  if (input.cardPosted && !input.feedbackSent && clock.time >= feedbackTime) jobs.push("feedback");
   return jobs;
 }
 

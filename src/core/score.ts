@@ -67,6 +67,34 @@ export function scorePlaces(input: ScoreInput): ScoreResult {
     genreLoad.set(v.genre, (genreLoad.get(v.genre) ?? 0) + Math.exp(-dt / p.genreTauDays));
   }
 
+  // per-member history (DESIGN.md 4.8): last visit per place and genre load, per participant
+  const personal = members.length > 0 && input.memberVisits !== undefined;
+  const memberLast = new Map<string, Map<string, number>>();
+  const memberGenre = new Map<string, Map<string, number>>();
+  if (personal) {
+    for (const m of members) {
+      memberLast.set(m.id, new Map());
+      memberGenre.set(m.id, new Map());
+    }
+    for (const v of input.memberVisits!) {
+      const last = memberLast.get(v.memberId);
+      const genre = memberGenre.get(v.memberId);
+      if (!last || !genre) continue;
+      const dt = dayDiff(v.date, today);
+      if (dt < 0) continue;
+      const prev = last.get(v.placeId);
+      if (prev === undefined || dt < prev) last.set(v.placeId, dt);
+      genre.set(v.genre, (genre.get(v.genre) ?? 0) + Math.exp(-dt / p.genreTauDays));
+    }
+  }
+  const placeCooldown = (dt: number | null | undefined) =>
+    dt === null || dt === undefined
+      ? 1
+      : 1 - (1 - p.cooldownFloor) * Math.exp(-dt / p.cooldownTauDays);
+  const genreCooldownOf = (load: number) => 1 / (1 + p.genreAlpha * load);
+  /** Geometric mean, i.e. the mean in log space where the softmax works. */
+  const geoMean = (xs: number[]) => Math.exp(mean(xs.map((x) => Math.log(x))));
+
   const memberIds = new Set(members.map((m) => m.id));
   const banned = new Set(
     input.bans
@@ -134,9 +162,22 @@ export function scorePlaces(input: ScoreInput): ScoreResult {
       score = mean(memberScores) - p.disagreementLambda * stdDev(memberScores);
     }
 
-    const cooldown =
-      lastDt === null ? 1 : 1 - (1 - p.cooldownFloor) * Math.exp(-lastDt / p.cooldownTauDays);
-    const genreCooldown = 1 / (1 + p.genreAlpha * (genreLoad.get(place.genre) ?? 0));
+    let cooldown: number;
+    let genreCooldown: number;
+    const newFor: string[] = [];
+    if (personal) {
+      const own = members.map((m) => memberLast.get(m.id)!.get(place.id));
+      cooldown = geoMean(own.map(placeCooldown));
+      genreCooldown = geoMean(
+        members.map((m) => genreCooldownOf(memberGenre.get(m.id)!.get(place.genre) ?? 0)),
+      );
+      members.forEach((m, i) => {
+        if (own[i] === undefined) newFor.push(m.name ?? m.id);
+      });
+    } else {
+      cooldown = placeCooldown(lastDt);
+      genreCooldown = genreCooldownOf(genreLoad.get(place.genre) ?? 0);
+    }
     const logit = score / p.temperature + Math.log(cooldown) + Math.log(genreCooldown);
 
     const factors: Factors = {
@@ -153,6 +194,7 @@ export function scorePlaces(input: ScoreInput): ScoreResult {
       ratingCount: placeRatings.length,
       visitCount: visits.length,
       daysSinceVisit: lastDt,
+      newFor,
     };
     eligible.push({ place, factors, explore: visits.length < p.exploreMinVisits });
   }

@@ -4,13 +4,20 @@ import { dirname, join } from "node:path";
 import { z } from "zod";
 
 const configSchema = z.object({
-  dbPath: z.string(),
-  team: z.string(),
-  user: z.string(),
+  // absent on a PC that only talks to a remote server (`jmc config set remote.server …`)
+  dbPath: z.string().optional(),
+  team: z.string().optional(),
+  user: z.string().optional(),
   /** Non-secret program settings (`jmc config set`). Secrets live in the keychain (keys.ts). */
   settings: z.record(z.string(), z.string()).default({}),
 });
 export type Config = z.infer<typeof configSchema>;
+/** A config made by `jmc init`: this PC has the database. */
+export type LocalConfig = Config & { dbPath: string; team: string; user: string };
+
+export function isLocal(c: Config | null): c is LocalConfig {
+  return Boolean(c?.dbPath && c.team && c.user);
+}
 
 export function jmcHome(env: NodeJS.ProcessEnv = process.env): string {
   return env.JMC_HOME ?? join(homedir(), ".jmc");

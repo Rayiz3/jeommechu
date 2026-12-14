@@ -91,7 +91,24 @@ function today(t: Any): string {
   );
   if (t.skipped.length) lines.push(`🙅 패스: ${t.skipped.join(", ")}`);
   lines.push(`💬 피드백 ${t.feedbackCount}명${t.myFeedbackGiven ? " (나 포함)" : ""}`);
+  if (t.myPendingFeedback?.length) lines.push(pending(t.myPendingFeedback));
   return lines.join("\n");
+}
+
+export function scheduleLine(s: { lunchAt: string; feedbackAt: string }): string {
+  return `🕛 점심 안내·추천 ${s.lunchAt} · 💬 후기 질문 ${s.feedbackAt}`;
+}
+
+function pending(items: Any[]): string {
+  if (!items.length) return "📝 남길 피드백이 없어요.";
+  return [
+    "📝 아직 피드백을 안 남긴 점심:",
+    ...items.map((p: Any) =>
+      p.place
+        ? `  · ${p.date} ${p.place.name}   ${p.place.id}`
+        : `  · ${p.date} 어디 갔는지 모름 (후보: ${p.candidates.map((c: Any) => c.name).join(", ")})`,
+    ),
+  ].join("\n");
 }
 
 function factors(f: Any): string {
@@ -159,6 +176,8 @@ const FORMATTERS: Record<string, (r: Any) => string> = {
   remove_place: (r) => `🗑️ 풀에서 제거했어요: ${r.name}`,
   restore_place: (r) => `♻️ 복원했어요: ${r.name}`,
   get_today: today,
+  get_pending_feedback: (r) => pending(r.pending),
+  decline_feedback: (r) => `🙆 ${r.date} 점심은 피드백을 건너뛸게요`,
   list_members: (r) =>
     table(
       r.map((m: Any) => [
@@ -185,13 +204,18 @@ const FORMATTERS: Record<string, (r: Any) => string> = {
   reroll_today: (r) => `🔄 다시 뽑았어요\n${picks(r.picks)}`,
   confirm_choice: (r) =>
     `✅ 오늘은 ${r.confirmed.name}(으)로 확정했어요${r.changedFrom ? " (변경)" : ""}`,
-  skip_today: () => "🙅 오늘은 패스로 표시했어요",
+  skip_today: (r) =>
+    r.member
+      ? `🙅 ${r.member}님은 오늘 같이 안 드시는 걸로 표시했어요`
+      : "🙅 오늘은 패스로 표시했어요",
   explain_recommendation: (r) =>
     r.eligible
       ? `${r.place.name}: 오늘 추천 확률 ${pct(r.probability)} (${r.rank}/${r.eligibleCount}위)${r.explore ? " · 탐험 풀" : ""}\n${factors(r.factors)}`
       : `${r.place.name}: 오늘은 추천 대상이 아니에요 (${EXCLUDE_REASON_TEXT[r.excludedReason as keyof typeof EXCLUDE_REASON_TEXT]})`,
   report_visit: (r) =>
-    `📍 ${r.date} 방문을 ${r.place.name}(으)로 기록했어요${r.replaced ? " (정정)" : ""}`,
+    r.personal
+      ? `📍 ${r.member}님이 ${r.date}에 ${r.place.name}에서 따로 드신 걸로 기록했어요`
+      : `📍 ${r.date} 방문을 ${r.place.name}(으)로 기록했어요${r.replaced ? " (정정)" : ""}`,
   submit_feedback: (r) =>
     `💬 ${r.place.name} 피드백을 ${r.overwritten ? "수정" : "저장"}했어요${r.visitRecorded ? " (방문도 기록)" : ""}`,
   get_team_feedback: (r) =>
@@ -266,8 +290,12 @@ const FORMATTERS: Record<string, (r: Any) => string> = {
       lines.push(`커버리지: ${r.coverage === null ? "-" : pct(r.coverage)} (풀 ${r.poolSize}곳)`);
     return lines.join("\n");
   },
-  get_settings: (r) => JSON.stringify(r, null, 2),
-  update_settings: (r) => `⚙️ 설정을 바꿨어요\n${JSON.stringify(r.settings, null, 2)}`,
+  get_settings: (r) =>
+    `${r.schedule ? `${scheduleLine(r.schedule)}\n` : ""}${JSON.stringify(r, null, 2)}`,
+  update_settings: (r) =>
+    r.schedule
+      ? `⚙️ 팀 설정을 바꿨어요\n${scheduleLine(r.schedule)}`
+      : `⚙️ 설정을 바꿨어요\n${JSON.stringify(r.settings, null, 2)}`,
   undo: (r) => `↩️ 되돌렸어요: #${r.undoneEventId} ${r.tool}`,
 };
 

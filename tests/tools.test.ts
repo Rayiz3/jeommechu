@@ -198,3 +198,41 @@ describe("bans and settings", () => {
     ).rejects.toBeInstanceOf(ToolError);
   });
 });
+
+describe("teammates not joining, and separate lunches", () => {
+  it("lets a teammate mark someone else as not joining today, with undo", async () => {
+    const r = await registry.invoke("skip_today", { member: "bob님" }, alice);
+    expect(r).toMatchObject({ status: "ok", result: { member: "bob" } });
+    expect((await call(alice, "get_today")).skipped).toEqual(["bob"]);
+    await call(alice, "undo", { event_id: (r as any).eventId });
+    expect((await call(alice, "get_today")).skipped).toEqual([]);
+    await expect(registry.invoke("skip_today", { member: "carol" }, alice)).rejects.toThrow(
+      /팀원을 찾을 수 없어요/,
+    );
+  });
+
+  it("takes someone eating elsewhere today out of today's lunch, with undo", async () => {
+    const mara = await addPlace("라라마라탕", "chinese");
+    const r = await registry.invoke("report_visit", { place_id: mara, member: "bob" }, alice);
+    expect((await call(alice, "get_today")).skipped).toEqual(["bob"]);
+    await call(alice, "undo", { event_id: (r as any).eventId });
+    expect((await call(alice, "get_today")).skipped).toEqual([]);
+  });
+
+  it("keeps a separate lunch out of the team visit and points out who hasn't been", async () => {
+    const gukbap = await addPlace("할매국밥", "korean");
+    const mara = await addPlace("라라마라탕", "chinese");
+    await call(alice, "report_visit", { place_id: gukbap, date: "2026-12-10" });
+    const sep = await call(alice, "report_visit", {
+      place_id: mara,
+      date: "2026-12-10",
+      member: "bob",
+    });
+    expect(sep).toMatchObject({ personal: true, member: "bob" });
+    const history = await call(alice, "get_history", { period: "30d" });
+    expect(JSON.stringify(history)).not.toContain("라라마라탕"); // the team went to 할매국밥
+    const rec = await call(alice, "recommend", { count: 2, seed: 1 });
+    const g = rec.picks.find((p: any) => p.place.id === gukbap);
+    expect(g.reasons).toContainEqual({ code: "new_for", members: ["bob"] });
+  });
+});

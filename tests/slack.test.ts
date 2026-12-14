@@ -2,9 +2,11 @@ import { MockLanguageModelV4 } from "ai/test";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Block } from "../src/adapters/slack/blocks";
 import { type SlackPort, SlackService } from "../src/adapters/slack/service";
+import { resolveTeamSettings } from "../src/domain/settings";
 import { aiSdkBackend, type Llm } from "../src/llm";
 import { actorOf, createTeam, findTeam } from "../src/services/admin";
 import { insertMember, memberBySlackId, teamMembers } from "../src/services/members";
+import { signIn } from "../src/services/oauth";
 import { getSession } from "../src/services/recommendation";
 import { verifyToken } from "../src/services/tokens";
 import { type DB, openDb } from "../src/store/db";
@@ -68,6 +70,34 @@ const ids: Record<string, string> = {};
 function service(llm: Llm | null = null) {
   return new SlackService({ db, registry, slack, llm, now: () => NOON, log: () => {} });
 }
+
+const llmCalling = (toolName: string, input: (ids: Record<string, string>) => object): Llm => ({
+  provider: "anthropic",
+  model: "mock",
+  via: "test",
+  twoStage: false,
+  backend: aiSdkBackend(
+    new MockLanguageModelV4({
+      doGenerate: async () =>
+        ({
+          content: [
+            {
+              type: "tool-call",
+              toolCallId: "c1",
+              toolName,
+              input: JSON.stringify(input(ids)),
+            },
+          ],
+          finishReason: { unified: "tool-calls", raw: "tool_use" },
+          usage: {
+            inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
+            outputTokens: { total: 5, text: 5, reasoning: 0 },
+          },
+          warnings: [],
+        }) as any,
+    }),
+  ),
+});
 
 beforeEach(async () => {
   db = openDb(":memory:");
@@ -206,8 +236,12 @@ describe("feedback DMs", () => {
     expect(rows[0]).toMatchObject({ placeId: first, rating: 4 });
     expect(rows[0]!.aspects[0]).toMatchObject({ aspect: "taste", polarity: -1 });
 
-    const done = slack.updates.at(-1)!;
+    const done = slack.updates.filter((u) => u.channel === "D_U_JISU").at(-1)!;
     expect(done.text).toContain("피드백을 저장했어요");
+    await new Promise((r) => setTimeout(r, 0));
+    const cardText = JSON.stringify(slack.updates.filter((u) => u.channel === C).at(-1)!.blocks);
+    expect(cardText).toContain("피드백 1명 · 평균 ★4.0 · 짰음 1");
+    expect(/💬[^"]*/.exec(cardText)![0]).not.toContain("지수");
     const [undo] = FakeSlack.buttons(done.blocks, "jmc_undo");
     await svc.onUndoButton({ channel: "D_U_JISU", user: "U_JISU" }, undo!);
     expect(db.select().from(feedback).all()).toHaveLength(0);
@@ -229,34 +263,6 @@ describe("feedback DMs", () => {
 
 describe("natural language with an LLM", () => {
   beforeEach(connect);
-
-  const llmCalling = (toolName: string, input: (ids: Record<string, string>) => object): Llm => ({
-    provider: "anthropic",
-    model: "mock",
-    via: "test",
-    twoStage: false,
-    backend: aiSdkBackend(
-      new MockLanguageModelV4({
-        doGenerate: async () =>
-          ({
-            content: [
-              {
-                type: "tool-call",
-                toolCallId: "c1",
-                toolName,
-                input: JSON.stringify(input(ids)),
-              },
-            ],
-            finishReason: { unified: "tool-calls", raw: "tool_use" },
-            usage: {
-              inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
-              outputTokens: { total: 5, text: 5, reasoning: 0 },
-            },
-            warnings: [],
-          }) as any,
-      }),
-    ),
-  });
 
   it("without an LLM, says which replies it understands", async () => {
     await svc.onMention({ channel: C, user: "U_JISU" }, "<@UBOT> 요즘 뭐가 맛있어?");
@@ -292,5 +298,124 @@ describe("/jmc token", () => {
     const token = /`(jmc_[\w-]+)`/.exec(msg.text)?.[1];
     expect(token).toBeTruthy();
     expect(verifyToken(db, token!, NOON)?.member.name).toBe("지수");
+  });
+});
+
+describe("/jmc login", () => {
+  beforeEach(connect);
+
+  it("gives a one-time sign-in code for the connector page, only to the caller", async () => {
+    await svc.onCommand({ channel: C, user: "U_JISU" }, "login");
+    const msg = slack.lastEphemeral();
+    expect(msg.user).toBe("U_JISU");
+    const code = /`([A-Z2-9]{4}-[A-Z2-9]{4})`/.exec(msg.text)?.[1];
+    expect(code).toBeTruthy();
+    expect(signIn(db, code!, NOON)?.name).toBe("지수");
+  });
+});
+
+describe("/jmc time", () => {
+  beforeEach(connect);
+
+  it("shows the schedule to anyone", async () => {
+    await svc.onCommand({ channel: C, user: "U_JISU" }, "time");
+    expect(slack.lastEphemeral().text).toContain(
+      "점심 안내·추천 12:00 · 💬 후기 질문 13:30 (점심 90분 뒤)",
+    );
+  });
+
+  it("lets an admin move lunch, and the feedback question follows", async () => {
+    await svc.onCommand({ channel: C, user: "U_MINSU" }, "time 11시 반");
+    const [value] = FakeSlack.buttons(slack.lastEphemeral().blocks, "jmc_confirm");
+    await svc.onConfirmButton({ channel: C, user: "U_MINSU" }, value!, true);
+    team = findTeam(db, "lunch")!;
+    expect(resolveTeamSettings(team.settings).lunchTime).toBe("11:30");
+    await svc.onCommand({ channel: C, user: "U_MINSU" }, "time");
+    expect(slack.lastEphemeral().text).toContain("11:30 · 💬 후기 질문 13:00");
+  });
+
+  it("refuses members and impossible times", async () => {
+    await svc.onCommand({ channel: C, user: "U_JISU" }, "time 11:00");
+    expect(slack.lastEphemeral().text).toContain("관리자만");
+    await svc.onCommand({ channel: C, user: "U_MINSU" }, "time 후기 11:00");
+    expect(slack.lastEphemeral().text).toContain("뒤여야 해요");
+  });
+});
+
+describe("answers to the feedback question", () => {
+  const AFTER = new Date("2026-12-14T05:00:00Z"); // 14:00 KST
+  let later: SlackService;
+  beforeEach(async () => {
+    await connect();
+    const card = await postCard();
+    const [first] = FakeSlack.buttons(card.blocks, "jmc_pick_");
+    await svc.onCardButton({ channel: C, user: "U_JISU" }, "pick", first);
+    later = new SlackService({ db, registry, slack, llm: null, now: () => AFTER, log: () => {} });
+    expect(await later.sendFeedbackDms(team)).toBe(2);
+  });
+
+  it("saves a plain reply as feedback, with rating and tags read from it", async () => {
+    await later.onDirectMessage({ channel: "D_U_JISU", user: "U_JISU" }, "4점이요 근데 좀 짰어요");
+    const [row] = db.select().from(feedback).all();
+    expect(row).toMatchObject({ rating: 4, note: "4점이요 근데 좀 짰어요", source: "slack" });
+    expect(row!.aspects[0]).toMatchObject({ aspect: "taste", polarity: -1 });
+    expect(slack.posts.at(-1)!.text).toContain("피드백을 저장했어요");
+
+    // answered: the next message is an ordinary DM again, and nobody is asked twice
+    await later.onDirectMessage({ channel: "D_U_JISU", user: "U_JISU" }, "고마워");
+    expect(db.select().from(feedback).all()).toHaveLength(1);
+    expect(await later.sendFeedbackDms(team)).toBe(0); // once a day: 민수 is not reminded
+    await later.onCommand({ channel: C, user: "U_MINSU" }, "feedback");
+    expect(slack.lastEphemeral().text).toContain("다시 보내지는 않아요");
+  });
+
+  it("stops treating DMs as answers once the next lunch card goes out", async () => {
+    const nextNoon = new Date("2026-12-15T03:00:00Z");
+    const tomorrow = new SlackService({
+      db,
+      registry,
+      slack,
+      llm: null,
+      now: () => nextNoon,
+      log: () => {},
+    });
+    await tomorrow.postLunchCard(team);
+    await tomorrow.onDirectMessage({ channel: "D_U_JISU", user: "U_JISU" }, "4점이요");
+    expect(db.select().from(feedback).all()).toHaveLength(0);
+  });
+
+  it("records 'didn't eat' as a decline", async () => {
+    await later.onDirectMessage({ channel: "D_U_MINSU", user: "U_MINSU" }, "오늘은 따로 먹었어요");
+    expect(db.select().from(feedback).all()).toHaveLength(0);
+    expect(slack.posts.at(-1)!.text).toContain("건너뛸게요");
+  });
+});
+
+describe("answers to the feedback question, with an LLM", () => {
+  it("lets the LLM read the review and fills in the place and date", async () => {
+    await connect();
+    const card = await postCard();
+    const [first] = FakeSlack.buttons(card.blocks, "jmc_pick_");
+    await svc.onCardButton({ channel: C, user: "U_JISU" }, "pick", first);
+    const later = new SlackService({
+      db,
+      registry,
+      slack,
+      llm: llmCalling("submit_feedback", () => ({
+        rating: 2,
+        aspects: [{ aspect: "wait", polarity: -1 }],
+      })),
+      now: () => new Date("2026-12-14T05:00:00Z"),
+      log: () => {},
+    });
+    await later.sendFeedbackDms(team);
+    await later.onDirectMessage({ channel: "D_U_JISU", user: "U_JISU" }, "줄 서느라 힘들었어요");
+    const [row] = db.select().from(feedback).all();
+    expect(row).toMatchObject({
+      placeId: first,
+      date: "2026-12-14",
+      rating: 2,
+      note: "줄 서느라 힘들었어요",
+    });
   });
 });

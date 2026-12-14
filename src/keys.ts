@@ -18,6 +18,26 @@ export interface KeyDef {
   secret: boolean;
   description: string;
   choices?: readonly string[];
+  /** Throws with a Korean message when the value is unusable. */
+  validate?: (value: string) => void;
+}
+
+/** The server's public base URL: an origin without a path, https unless it is localhost. */
+export function parsePublicUrl(raw: string): URL {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error(`공개 주소가 URL이 아니에요: ${raw}`);
+  }
+  if (url.pathname !== "/" || url.search || url.hash)
+    throw new Error(
+      "공개 주소는 경로 없이 https://도메인 형태여야 해요 (예: https://jmc.example.com).",
+    );
+  const local = url.hostname === "localhost" || url.hostname === "127.0.0.1";
+  if (url.protocol !== "https:" && !local)
+    throw new Error("공개 주소는 https여야 해요. claude.ai와 ChatGPT는 https만 연결해요.");
+  return url;
 }
 
 export const KEYS: readonly KeyDef[] = [
@@ -78,6 +98,52 @@ export const KEYS: readonly KeyDef[] = [
     env: "SLACK_APP_TOKEN",
     secret: true,
     description: "Slack 앱 토큰 (xapp-)",
+  },
+  {
+    key: "server.public_url",
+    env: "JMC_PUBLIC_URL",
+    secret: false,
+    description: "외부에서 접속하는 주소 (OAuth 커넥터용, 예: https://jmc.example.com)",
+    validate: (v) => {
+      parsePublicUrl(v);
+    },
+  },
+  {
+    key: "server.oauth_redirect_hosts",
+    env: "JMC_OAUTH_REDIRECT_HOSTS",
+    secret: false,
+    description:
+      "OAuth 앱이 돌아갈 수 있는 호스트, 쉼표로 구분 (기본: claude.ai, claude.com, chatgpt.com, openai.com, localhost. *면 모두)",
+  },
+  {
+    key: "slack.client_id",
+    env: "SLACK_CLIENT_ID",
+    secret: false,
+    description: "Slack 앱 Client ID (OAuth 연결 화면의 'Slack으로 로그인')",
+  },
+  {
+    key: "slack.client_secret",
+    env: "SLACK_CLIENT_SECRET",
+    secret: true,
+    description: "Slack 앱 Client Secret ('Slack으로 로그인')",
+  },
+  {
+    key: "remote.server",
+    env: "JMC_SERVER",
+    secret: false,
+    description:
+      "원격 JMC 서버 주소. 정하면 CLI 명령을 그 서버로 보냄 (예: https://jmc.example.com)",
+    validate: (v) => {
+      const u = new URL(v);
+      if (u.protocol !== "https:" && u.protocol !== "http:")
+        throw new Error("http(s) 주소여야 해요.");
+    },
+  },
+  {
+    key: "remote.token",
+    env: "JMC_TOKEN",
+    secret: true,
+    description: "원격 서버용 개인 토큰 (jmc_…, Slack /jmc token으로 발급)",
   },
 ];
 
@@ -197,13 +263,12 @@ export class Settings {
     const def = keyDef(key);
     if (def.choices && !def.choices.includes(value))
       throw new Error(`${key}는 ${def.choices.join(" | ")} 중 하나예요.`);
+    def.validate?.(value);
     if (def.secret) {
       this.secrets.set(key, value);
       return this.secrets.kind;
     }
-    const cfg = loadConfig(this.cfgPath);
-    if (!cfg)
-      throw new Error("설정이 없어요. 먼저 `jmc init --team <팀> --user <이름>`을 실행하세요.");
+    const cfg = loadConfig(this.cfgPath) ?? { settings: {} };
     saveConfig({ ...cfg, settings: { ...cfg.settings, [key]: value } }, this.cfgPath);
     return "config";
   }

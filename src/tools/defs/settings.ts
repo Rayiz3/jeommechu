@@ -1,6 +1,8 @@
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import {
+  checkTeamTimes,
+  feedbackTimeOf,
   memberSettingsSchema,
   mergeSettings,
   resolveMemberSettings,
@@ -26,11 +28,13 @@ export const getSettingsTool = defineTool({
   handler: (ctx, { scope }) => {
     if (scope === "team") {
       const team = getTeam(ctx);
+      const settings = resolveTeamSettings(team.settings);
       return ok({
         scope,
         timezone: team.timezone,
         location: { lat: team.lat, lng: team.lng, address: team.address },
-        settings: resolveTeamSettings(team.settings),
+        settings,
+        schedule: { lunchAt: settings.lunchTime, feedbackAt: feedbackTimeOf(settings) },
       });
     }
     return ok({ scope, settings: resolveMemberSettings(currentMember(ctx).settings) });
@@ -41,8 +45,10 @@ export const updateSettingsTool = defineTool({
   name: "update_settings",
   description:
     "Updates settings with a partial patch in camelCase. Personal (scope=me): temperature (adventure level), " +
-    "maxDistance (m), budget (KRW), feedbackDm. Team (scope=team, admin only, needs confirmation): lunchTime, " +
-    "feedbackTime ('HH:MM'), workdays, skipHolidays, recommendCount, maxDistance, algo.{parameter}. Use null to reset.",
+    "maxDistance (m), budget (KRW), feedbackDm. Team (scope=team, admin only, needs confirmation): " +
+    "lunchTime ('HH:MM', lunch card), feedbackDelayMinutes (feedback question this many minutes after lunchTime, " +
+    "default 90) or feedbackTime ('HH:MM' fixed; null = use the delay), workdays, skipHolidays, recommendCount, " +
+    "maxDistance, algo.{parameter}. Use null to reset.",
   input: z.object({
     scope: z.enum(["team", "me"]).default("me"),
     patch: z.record(z.string(), z.unknown()),
@@ -58,9 +64,15 @@ export const updateSettingsTool = defineTool({
       const next = mergeSettings(team.settings, input.patch);
       const parsed = teamSettingsSchema.safeParse(next);
       if (!parsed.success) throw new ToolError("invalid_input", z.prettifyError(parsed.error));
+      const timeError = checkTeamTimes(parsed.data);
+      if (timeError) throw new ToolError("invalid_input", timeError);
       ctx.db.update(teams).set({ settings: next }).where(eq(teams.id, team.id)).run();
       return ok(
-        { scope: input.scope, settings: parsed.data },
+        {
+          scope: input.scope,
+          settings: parsed.data,
+          schedule: { lunchAt: parsed.data.lunchTime, feedbackAt: feedbackTimeOf(parsed.data) },
+        },
         { scope: "team", id: team.id, previous: team.settings },
       );
     }

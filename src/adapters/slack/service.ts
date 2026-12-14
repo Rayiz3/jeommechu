@@ -1,10 +1,33 @@
 import { eq } from "drizzle-orm";
+import { todayIn } from "../../core";
 import { tagToAspect } from "../../domain/aspects";
-import { resolveMemberSettings } from "../../domain/settings";
+import {
+  checkTeamTimes,
+  feedbackTimeOf,
+  mergeSettings,
+  resolveMemberSettings,
+  resolveTeamSettings,
+  type TeamSettings,
+  teamSettingsSchema,
+} from "../../domain/settings";
 import { buildLlmContext, type Llm, parseWithLlm, type ToolSchema, toolsFor } from "../../llm";
-import { parseByRules, stripSlackMarkup, type TextContext, type ToolCall } from "../../llm/rules";
+import {
+  DECLINE_FEEDBACK,
+  feedbackFromText,
+  parseByRules,
+  parseTimeCommand,
+  stripSlackMarkup,
+  type TextContext,
+  type ToolCall,
+} from "../../llm/rules";
 import type { MapProvider } from "../../providers/map/types";
 import { actorOf, createTeam, findTeam } from "../../services/admin";
+import {
+  feedbackClosed,
+  feedbackSummary,
+  type PendingAsk,
+  pendingFeedback,
+} from "../../services/feedback";
 import {
   connectSlackChannel,
   deactivateSlackMember,
@@ -16,8 +39,11 @@ import {
   sameName,
   teamMembers,
 } from "../../services/members";
+import { createLoginCode } from "../../services/oauth";
+import { placesByIds } from "../../services/places";
 import {
   getSession,
+  latestCardSession,
   markFeedbackSent,
   saveSlackCard,
   sessionBySlackTs,
@@ -26,7 +52,7 @@ import { issueToken } from "../../services/tokens";
 import type { DB } from "../../store/db";
 import { type Member, members, type Team, teams } from "../../store/schema";
 import { type Actor, type ToolContext, ToolError, type ToolRegistry } from "../../tools";
-import { formatResult } from "../format";
+import { formatResult, scheduleLine } from "../format";
 import {
   type Block,
   cardLines,
@@ -73,6 +99,8 @@ export interface SlackDeps {
   map?: MapProvider | null;
   now?: () => Date;
   log?: (msg: string) => void;
+  /** Public base URL of the server (OAuth connectors), shown in `/jmc login`. */
+  publicUrl?: string | null;
 }
 
 /** Where a reply goes. Ephemeral replies are seen only by `user`. */
@@ -101,6 +129,7 @@ const TABLE_TOOLS = new Set([
   "recommend",
   "explain_recommendation",
 ]);
+const FEEDBACK_ANSWER = new Set(["submit_feedback", "decline_feedback", "report_visit"]);
 const CARD_TOOLS = new Set(["confirm_choice", "reroll_today", "skip_today"]);
 const LINK_TTL_MS = 10 * 60_000;
 
@@ -110,15 +139,28 @@ export const HELP = [
   "• 봇을 멘션하면 무엇이든 부탁할 수 있어요. 예: `@JMC 김밥천국 2주 동안 빼줘`",
   "• DM으로 피드백을 남길 수 있어요. 예: `어제 국밥 짰어`",
   "• `/jmc connect <팀 이름>` 이 채널을 팀에 연결 (처음 한 번)",
-  "• `/jmc today` 오늘 카드 올리기 · `/jmc feedback` 피드백 DM 지금 보내기 (관리자) · `/jmc token` MCP 개인 토큰",
+  "• `/jmc time` 점심 안내·후기 질문 시각 보기/바꾸기 (예: `/jmc time 11:30`, `/jmc time 후기 2시간 뒤`)",
+  "• `/jmc today` 오늘 카드 올리기 · `/jmc feedback` 피드백 DM 지금 보내기 (관리자) · `/jmc token` MCP 개인 토큰 · `/jmc login` claude.ai·ChatGPT 커넥터 로그인 코드",
 ].join("\n");
 
 export class SlackService {
   private pending = new Map<string, { run: (actor: Actor) => Promise<void>; expires: number }>();
   private toolSchemas: ToolSchema[];
 
+  readonly dispose: () => void;
+
   constructor(private d: SlackDeps) {
     this.toolSchemas = d.registry.schemas();
+    // Feedback from any channel updates the card summary; card actions from MCP/CLI redraw it too.
+    this.dispose = d.registry.onExecuted((e) => {
+      const feedbackTool = e.tool === "submit_feedback" || e.tool === "decline_feedback";
+      const cardTool = e.source !== "slack" && CARD_TOOLS.has(e.tool);
+      if (!feedbackTool && !cardTool) return;
+      const team = this.teamById(e.teamId);
+      if (!team?.slackChannel) return;
+      const redraw = cardTool ? this.afterCardTool(team, e.tool, e.result) : this.refreshCard(team);
+      redraw.catch((err: Error) => this.log(`[slack] 카드 갱신 실패: ${err.message}`));
+    });
   }
 
   private now(): Date {
@@ -277,6 +319,7 @@ export class SlackService {
         ? { placeId: t.confirmed.place.id, name: t.confirmed.place.name, by: t.confirmed.by }
         : null,
       skipped: t.skipped,
+      feedback: feedbackSummary(this.d.db, team.id, t.date),
     });
     await this.d.slack.update({ channel: team.slackChannel, ts: session.slackTs, ...card });
   }
@@ -344,7 +387,129 @@ export class SlackService {
         where,
         "아직 팀에 등록되지 않았어요. 점심 채널에서 JMC 카드에 반응하거나 봇을 멘션하면 자동으로 등록돼요.",
       );
+    const ask = this.openQuestion(team, member);
+    if (ask) return this.answerQuestion(team, actorOf(member), ask, text, where);
     await this.handleText(team, actorOf(member), text, "dm", where);
+  }
+
+  /**
+   * The feedback question this member can still answer by replying: the latest card's question, if
+   * it went out and they have not rated or declined it. It quietly expires when the next lunch card
+   * goes out; nobody is reminded (DESIGN.md 5.2).
+   */
+  private openQuestion(team: Team, member: Member): PendingAsk | null {
+    const latest = latestCardSession(this.d.db, team.id);
+    if (!latest?.feedbackSentAt) return null;
+    return (
+      pendingFeedback(this.d.db, team, member, this.now()).find((a) => a.date === latest.date) ??
+      null
+    );
+  }
+
+  /** A DM while the feedback question is open is the answer to it: saved as feedback. */
+  private async answerQuestion(
+    team: Team,
+    actor: Actor,
+    ask: PendingAsk,
+    raw: string,
+    where: Where,
+  ): Promise<void> {
+    const text = stripSlackMarkup(raw);
+    if (!text || /^(help|도움말|사용법|\?)$/i.test(text)) return this.reply(where, HELP);
+    if (DECLINE_FEEDBACK.test(text))
+      return this.execCall(
+        team,
+        actor,
+        { name: "decline_feedback", input: { date: ask.date } },
+        raw,
+        where,
+        "dm",
+      );
+
+    // a short reply naming a place: where they actually went (then the rating form follows)
+    const named = await parseByRules(text, {
+      context: "dm",
+      candidates: [],
+      findPlaces: (q) => this.findPlaces(actor, q),
+    });
+    if (named) {
+      for (const call of named)
+        await this.execCall(
+          team,
+          actor,
+          { ...call, input: { ...call.input, date: ask.date } },
+          raw,
+          where,
+          "dm",
+        );
+      return;
+    }
+    if (!ask.placeId) {
+      const names = placesByIds(this.d.db, ask.candidateIds);
+      return this.reply(
+        where,
+        "어디서 드셨는지 먼저 알려 주세요. 위 버튼을 누르거나 지점 이름만 보내 주시면 돼요.",
+        feedbackWhere({
+          teamId: team.id,
+          date: ask.date,
+          candidates: ask.candidateIds
+            .map((id) => names.get(id))
+            .filter((p) => p !== undefined)
+            .map((p) => ({ id: p.id, name: p.name })),
+        }).blocks,
+      );
+    }
+
+    const note = text.slice(0, 500);
+    if (this.d.llm) {
+      try {
+        const place = placesByIds(this.d.db, [ask.placeId]).get(ask.placeId);
+        const context = [
+          `이 메시지는 ${ask.date} 점심(${place?.name ?? ""}, place_id=${ask.placeId}) 후기 질문에 대한 답장이에요.`,
+          "후기라면 submit_feedback(place_id, date, rating?, aspects?)으로, 안 먹었다면 decline_feedback(date)로 바꾸세요.",
+          await buildLlmContext(this.d.registry, this.ctx(actor), team, text),
+        ].join("\n");
+        const parsed = await parseWithLlm(this.d.llm, {
+          text,
+          context,
+          tools: toolsFor("dm", this.toolSchemas),
+        });
+        if (parsed.calls.some((c) => FEEDBACK_ANSWER.has(c.name))) {
+          for (const call of parsed.calls) {
+            const input =
+              call.name === "submit_feedback"
+                ? { place_id: ask.placeId, date: ask.date, note, ...call.input }
+                : call.name === "decline_feedback"
+                  ? { date: ask.date, ...call.input }
+                  : call.input;
+            await this.execCall(team, actor, { name: call.name, input }, raw, where, "dm");
+          }
+          return;
+        }
+      } catch (e) {
+        this.log(`[slack] LLM 실패, 규칙으로 저장: ${(e as Error).message}`);
+      }
+    }
+    // without an LLM (or when it found nothing): the reply itself is the review
+    const { rating, tags } = feedbackFromText(text);
+    const aspects = tags.map(tagToAspect).filter((a) => a !== null);
+    await this.execCall(
+      team,
+      actor,
+      {
+        name: "submit_feedback",
+        input: {
+          place_id: ask.placeId,
+          date: ask.date,
+          note,
+          ...(rating ? { rating } : {}),
+          ...(aspects.length ? { aspects } : {}),
+        },
+      },
+      raw,
+      where,
+      "dm",
+    );
   }
 
   private findPlaces(actor: Actor, query: string) {
@@ -483,12 +648,18 @@ export class SlackService {
     const t = await this.run(this.system(team), "get_today", {});
     if (t.kind !== "ok") return 0;
     const session = getSession(this.d.db, team.id, t.result.date);
-    if (!session) return 0;
+    // the question goes out once a day; members who don't answer are not reminded
+    if (!session || session.feedbackSentAt) return 0;
     markFeedbackSent(this.d.db, session.id, this.now());
 
     const skipped = new Set(session.skippedMemberIds);
+    // members who already answered (from any channel) or declined are not asked again
     const targets = teamMembers(this.d.db, team.id).filter(
-      (m) => m.slackUserId && !skipped.has(m.id) && resolveMemberSettings(m.settings).feedbackDm,
+      (m) =>
+        m.slackUserId &&
+        !skipped.has(m.id) &&
+        resolveMemberSettings(m.settings).feedbackDm &&
+        !feedbackClosed(this.d.db, team.id, m.id, t.result.date),
     );
     const confirmed = t.result.confirmed?.place;
     const msg = confirmed
@@ -588,7 +759,10 @@ export class SlackService {
     });
   }
 
-  async onFeedbackNone(msg: { channel: string; ts: string }) {
+  async onFeedbackNone(msg: { channel: string; ts: string; user: string }, value = "") {
+    const v = value ? parseFbValue(value) : null;
+    const who = v ? this.memberOf(v.teamId, msg.user) : null;
+    if (v && who) await this.run(who.actor, "decline_feedback", { date: v.date });
     await this.d.slack.update({
       channel: msg.channel,
       ts: msg.ts,
@@ -605,7 +779,8 @@ export class SlackService {
     if (sub === "" || sub === "help" || sub === "도움말") return this.reply(w, HELP);
     if (sub === "connect" || sub === "연결") return this.connect(w, arg);
     const team = this.teamOfChannel(where.channel);
-    if (sub === "token" || sub === "토큰") return this.issueTokenFor(team, w);
+    if (sub === "token" || sub === "토큰") return this.issueTokenFor(team, w, "token");
+    if (sub === "login" || sub === "로그인") return this.issueTokenFor(team, w, "login");
     if (!team)
       return this.reply(
         w,
@@ -619,18 +794,58 @@ export class SlackService {
     if (sub === "feedback" || sub === "피드백")
       return this.withMember(team, w, async (actor) => {
         if (actor.role !== "admin") return this.reply(w, "관리자만 할 수 있어요.");
+        const session = getSession(this.d.db, team.id, todayIn(team.timezone, this.now()));
+        if (session?.feedbackSentAt)
+          return this.reply(
+            w,
+            "오늘 후기 질문은 이미 보냈어요. 답하지 않은 분께 다시 보내지는 않아요.",
+          );
         const n = await this.sendFeedbackDms(team);
-        await this.reply(w, `💬 피드백 DM을 ${n}명에게 보냈어요.`);
+        await this.reply(w, `💬 후기 질문 DM을 ${n}명에게 보냈어요.`);
       });
+    if (sub === "time" || sub === "시간" || sub === "시각")
+      return this.withMember(team, w, (actor) => this.timeCommand(team, actor, arg, w));
     // anything else: treat as a mention
     return this.withMember(team, w, (actor) => this.handleText(team, actor, text, "mention", w));
+  }
+
+  /** `/jmc time`: show or change when the lunch card and the feedback question go out. */
+  private async timeCommand(team: Team, actor: Actor, arg: string, w: Where): Promise<void> {
+    const cmd = parseTimeCommand(arg);
+    const current = resolveTeamSettings(team.settings);
+    const schedule = (s: TeamSettings) => ({ lunchAt: s.lunchTime, feedbackAt: feedbackTimeOf(s) });
+    if (cmd.kind === "error") return this.reply(w, cmd.message);
+    if (cmd.kind === "show") {
+      const how = current.feedbackTime ? "고정 시각" : `점심 ${current.feedbackDelayMinutes}분 뒤`;
+      return this.reply(
+        w,
+        `${scheduleLine(schedule(current))} (${how})\n바꾸기: \`/jmc time 11:30\` · \`/jmc time 후기 2시간 뒤\` · \`/jmc time 후기 13:30\` (관리자)`,
+      );
+    }
+    if (actor.role !== "admin") return this.reply(w, "알림 시각은 관리자만 바꿀 수 있어요.");
+    // check before asking for confirmation
+    const next = teamSettingsSchema.safeParse(mergeSettings(team.settings, cmd.patch));
+    const problem = next.success ? checkTeamTimes(next.data) : "설정 값이 올바르지 않아요.";
+    if (problem) return this.reply(w, `⚠️ ${problem}`);
+    await this.execCall(
+      team,
+      actor,
+      { name: "update_settings", input: { scope: "team", patch: cmd.patch } },
+      `/jmc time ${arg}`,
+      w,
+      "mention",
+    );
   }
 
   /**
    * `/jmc token`: a personal MCP token, shown only to the caller (ephemeral). In a DM or an
    * unconnected channel the user's first team is used.
    */
-  private async issueTokenFor(channelTeam: Team | null, where: Where): Promise<void> {
+  private async issueTokenFor(
+    channelTeam: Team | null,
+    where: Where,
+    kind: "token" | "login",
+  ): Promise<void> {
     const team =
       channelTeam ??
       (() => {
@@ -641,6 +856,21 @@ export class SlackService {
     await this.withMember(team, where, async (actor) => {
       const member = memberBySlackId(this.d.db, team.id, where.user);
       if (!member || member.id !== actor.memberId) return;
+      if (kind === "login") {
+        const { code } = createLoginCode(this.d.db, member, this.now());
+        const url = this.d.publicUrl ? `${this.d.publicUrl.replace(/\/$/, "")}/mcp` : null;
+        await this.reply(
+          where,
+          [
+            `🔐 *${esc(member.name)}*님의 JMC 로그인 코드예요 (10분 동안 한 번만 쓸 수 있어요, 본인에게만 보여요):`,
+            `*\`${code}\`*`,
+            url
+              ? `claude.ai나 ChatGPT에서 커넥터 주소 \`${url}\`를 추가하면 열리는 JMC 연결 화면에 이 코드를 넣어 주세요.`
+              : "claude.ai·ChatGPT 커넥터의 JMC 연결 화면에 이 코드를 넣어 주세요. (관리자: 서버에 공개 주소 `server.public_url`이 설정되어야 커넥터를 쓸 수 있어요.)",
+          ].join("\n"),
+        );
+        return;
+      }
       const { token, row } = issueToken(this.d.db, member, {
         label: "Slack에서 발급",
         now: this.now(),
@@ -674,10 +904,10 @@ export class SlackService {
       } catch (e) {
         return this.reply(where, `⚠️ ${(e as Error).message}`);
       }
-      const lunch = (team.settings as any)?.lunchTime ?? "12:00";
+      const s = resolveTeamSettings(team.settings);
       await this.d.slack.post({
         channel: where.channel,
-        text: `✅ 이 채널을 '${team.name}' 팀에 연결했어요. 근무일 ${lunch}에 점심 카드가 올라와요. 관리자: ${admin.name}`,
+        text: `✅ 이 채널을 '${team.name}' 팀에 연결했어요. 근무일 ${s.lunchTime}에 점심 카드가, ${feedbackTimeOf(s)}에 후기 질문 DM이 가요. 관리자: ${admin.name} · 시각 바꾸기: \`/jmc time\``,
       });
     };
 

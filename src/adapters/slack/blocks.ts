@@ -66,6 +66,8 @@ export interface CardState {
   lines: SlackCardLine[];
   confirmed: { placeId: string; name: string; by: string | null } | null;
   skipped: string[];
+  /** Team totals only (DESIGN.md 8.2): never who answered what, or through which channel. */
+  feedback?: { responses: number; average: number | null; tags: [string, number][] } | null;
 }
 
 export function lunchCard(state: CardState): { text: string; blocks: Block[] } {
@@ -92,6 +94,16 @@ export function lunchCard(state: CardState): { text: string; blocks: Block[] } {
     );
   }
   if (state.skipped.length) status.push(`🙅 오늘 패스: ${state.skipped.map(esc).join(", ")}`);
+  if (state.feedback?.responses) {
+    const f = state.feedback;
+    status.push(
+      [
+        `💬 피드백 ${f.responses}명`,
+        ...(f.average !== null ? [`평균 ★${f.average.toFixed(1)}`] : []),
+        ...f.tags.slice(0, 3).map(([label, n]) => `${esc(label)} ${n}`),
+      ].join(" · "),
+    );
+  }
   if (status.length) blocks.push(section(status.join("\n")));
   blocks.push(
     actions([

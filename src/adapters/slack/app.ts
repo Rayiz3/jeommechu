@@ -45,6 +45,7 @@ export interface SlackOptions {
   map?: MapProvider | null;
   botToken: string;
   appToken: string;
+  publicUrl?: string | null;
   log?: (msg: string) => void;
 }
 
@@ -65,6 +66,7 @@ export async function startSlack(opts: SlackOptions) {
     slack: webClientPort(app.client),
     llm: opts.llm,
     map: opts.map,
+    publicUrl: opts.publicUrl,
     log,
   });
   const auth = await app.client.auth.test();
@@ -172,9 +174,9 @@ export async function startSlack(opts: SlackOptions) {
   );
   app.action(
     "jmc_fb_none",
-    guard(async ({ ack, body }) => {
+    guard(async ({ ack, body, action }) => {
       await ack();
-      await svc.onFeedbackNone(msgOf(body));
+      await svc.onFeedbackNone(msgOf(body), value(action));
     }),
   );
   // selecting stars or tags only changes the form state; it is read on "보내기"

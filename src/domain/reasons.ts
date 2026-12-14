@@ -7,6 +7,10 @@ export function reasonText(r: ReasonCode): string {
       return "🆕 탐험 슬롯";
     case "new":
       return "아직 안 가본 곳";
+    case "new_for":
+      return r.members.length <= 2
+        ? `${r.members.join("·")}님은 아직 안 가 봤어요`
+        : `${r.members.length}명은 아직 안 가 봤어요`;
     case "cooldown_recovered":
       return `${r.days}일 만에 다시 추천`;
     case "favorite":

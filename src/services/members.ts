@@ -8,6 +8,7 @@ import {
   feedback,
   type Member,
   members,
+  memberVisits,
   type Team,
   teams,
   visits,
@@ -98,6 +99,8 @@ export function hasRecords(db: DB, memberId: string): boolean {
       count(bans, bans.memberId) +
       count(bans, bans.createdBy) +
       count(dailySessions, dailySessions.confirmedBy) +
+      count(memberVisits, memberVisits.memberId) +
+      count(memberVisits, memberVisits.reportedBy) +
       count(events, events.actorId) >
     0
   );

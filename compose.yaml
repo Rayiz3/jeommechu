@@ -1,0 +1,31 @@
+# docker compose up -d   (first: docker compose run --rm jmc init --team <팀> --user <이름>)
+services:
+  jmc:
+    build: .
+    image: jmc:local
+    restart: unless-stopped # 재부팅이나 오류 뒤에도 다시 실행
+    environment:
+      TZ: Asia/Seoul # 로그 시각용. 점심·피드백 시각은 팀 시간대 설정을 따름
+    env_file:
+      - path: .env # 선택. `jmc config set`으로 /data에 저장해도 됨
+        required: false
+    volumes:
+      - jmc-data:/data # DB, 설정, secrets.json
+    ports:
+      # 기본은 이 기기에서만 접속. 팀원이 사내망에서 바로 붙으려면 "8787:8787"로 바꾸고,
+      # 사무실 밖에서 쓰려면 HTTPS 터널이나 리버스 프록시 뒤에 두세요.
+      - "127.0.0.1:8787:8787"
+    extra_hosts:
+      - "host.docker.internal:host-gateway" # 호스트의 Ollama: OLLAMA_HOST=http://host.docker.internal:11434
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:8787/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+
+volumes:
+  jmc-data:

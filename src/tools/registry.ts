@@ -18,14 +18,34 @@ const CONFIRM_TTL_MS = 10 * 60 * 1000;
  * call `invoke`, which validates input, checks roles, handles two-step
  * confirmation and writes the event log used by `undo`.
  */
+export type ExecutedListener = (e: {
+  tool: string;
+  teamId: string;
+  source: string;
+  result: unknown;
+}) => void;
+
 export class ToolRegistry {
   private readonly tools = new Map<string, ToolDef<any>>();
+  private readonly listeners: ExecutedListener[] = [];
 
   constructor(defs: ToolDef<any>[]) {
     for (const def of [...defs, ...this.systemTools()]) {
       if (this.tools.has(def.name)) throw new Error(`duplicate tool: ${def.name}`);
       this.tools.set(def.name, def);
     }
+  }
+
+  /**
+   * Called after every successful state-changing tool run, whatever the channel. Lets the Slack
+   * adapter redraw today's card when feedback arrives from MCP, for example. Returns an unsubscribe.
+   */
+  onExecuted(fn: ExecutedListener): () => void {
+    this.listeners.push(fn);
+    return () => {
+      const i = this.listeners.indexOf(fn);
+      if (i >= 0) this.listeners.splice(i, 1);
+    };
   }
 
   list(): ToolDef<any>[] {
@@ -94,6 +114,13 @@ export class ToolRegistry {
       })
       .returning({ id: events.id })
       .get();
+    for (const fn of this.listeners) {
+      try {
+        fn({ tool: def.name, teamId: ctx.actor.teamId, source: ctx.source, result: out.result });
+      } catch {
+        // a listener must never fail the tool call
+      }
+    }
     return { status: "ok", result: out.result, eventId: row.id };
   }
 

@@ -191,3 +191,65 @@ describe("planExploration", () => {
     expect(slots).toBe(5);
   });
 });
+
+describe("personal cooldowns", () => {
+  const yesterday = addDays(TODAY, -1);
+  const members = [
+    { id: "m1", name: "민수", budget: null, maxDistance: null },
+    { id: "m2", name: "지수", budget: null, maxDistance: null },
+  ];
+  const team = [{ placeId: "c", genre: "chinese", date: yesterday }];
+
+  it("softens a team cooldown for someone who missed that lunch", () => {
+    const together = scorePlaces(
+      input({
+        members,
+        visits: team,
+        memberVisits: [
+          { memberId: "m1", placeId: "c", genre: "chinese", date: yesterday },
+          { memberId: "m2", placeId: "c", genre: "chinese", date: yesterday },
+        ],
+      }),
+    );
+    const jisuAway = scorePlaces(
+      input({
+        members,
+        visits: team,
+        memberVisits: [{ memberId: "m1", placeId: "c", genre: "chinese", date: yesterday }],
+      }),
+    );
+    expect(prob(jisuAway, "c")).toBeGreaterThan(prob(together, "c") * 2);
+    // with everyone there, the per-member result equals the team cooldown
+    const teamOnly = scorePlaces(input({ members, visits: team }));
+    expect(prob(together, "c")).toBeCloseTo(prob(teamOnly, "c"), 6);
+  });
+
+  it("counts a separate lunch against that member only", () => {
+    const r = scorePlaces(
+      input({
+        members,
+        memberVisits: [{ memberId: "m2", placeId: "d", genre: "japanese", date: yesterday }],
+      }),
+    );
+    const d = r.eligible.find((e) => e.place.id === "d")!;
+    // geometric mean of 지수's fresh cooldown (~0.22) and 민수's 1
+    expect(d.factors.cooldown).toBeCloseTo(Math.sqrt(1 - 0.95 * Math.exp(-1 / 5)), 6);
+  });
+
+  it("says who has not been there yet", () => {
+    const r = recommend(
+      input({
+        members,
+        visits: team,
+        memberVisits: [
+          { memberId: "m1", placeId: "c", genre: "chinese", date: addDays(TODAY, -20) },
+        ],
+        count: 5,
+      }),
+    );
+    const c = r.picks.find((p) => p.place.id === "c")!;
+    expect(c.reasons).toContainEqual({ code: "new_for", members: ["지수"] });
+    const a = r.picks.find((p) => p.place.id === "a")!;
+    expect(a.reasons).toContainEqual({ code: "new" });
+  });
+});

@@ -27,8 +27,17 @@ import {
   type Team,
   type Visit,
 } from "../../store/schema";
-import { getTeam, placeIdField, placeView, requirePlace, today } from "../helpers";
+import {
+  getTeam,
+  lookupMember,
+  placeIdField,
+  placeView,
+  requirePlace,
+  teammateField,
+  today,
+} from "../helpers";
 import { defineTool, ok, type ToolContext } from "../types";
+import { pendingView } from "./feedback";
 
 const constraintsInput = {
   exclude_genres: z
@@ -76,6 +85,7 @@ export interface TodayView {
   iSkipped: boolean;
   feedbackCount: number;
   myFeedbackGiven: boolean;
+  myPendingFeedback: ReturnType<typeof pendingView>;
 }
 
 function todayView(
@@ -115,6 +125,7 @@ function todayView(
     iSkipped: session?.skippedMemberIds.includes(ctx.actor.memberId) ?? false,
     feedbackCount: new Set(fb.map((f) => f.memberId)).size,
     myFeedbackGiven: fb.some((f) => f.memberId === ctx.actor.memberId),
+    myPendingFeedback: pendingView(ctx, team),
   };
 }
 
@@ -122,7 +133,8 @@ export const getTodayTool = defineTool({
   name: "get_today",
   description:
     "Today's lunch state: recommended candidates, the confirmed place and who confirmed it, " +
-    "who skipped, and how many members gave feedback (summary only).",
+    "who skipped, how many members gave feedback (summary only), and myPendingFeedback: lunches the caller " +
+    "has not rated yet (use it when the user talks about lunch or feedback; never nag about it).",
   input: z.object({}),
   effect: "read",
   handler: (ctx) => {
@@ -325,28 +337,41 @@ export const confirmChoiceTool = defineTool({
 export const skipTodayTool = defineTool({
   name: "skip_today",
   description:
-    "Marks the caller as not joining team lunch today (e.g. '오늘 도시락'). Their preferences are left out of today's ranking.",
-  input: z.object({}),
+    "Marks the caller, or a named teammate, as not joining team lunch today (e.g. '오늘 도시락', " +
+    "'지수님은 오늘 같이 안 먹어요'). They are left out of today's ranking and out of today's team visit.",
+  input: z.object({ member: teammateField.optional() }),
   effect: "write",
-  handler: (ctx) => {
+  handler: (ctx, input) => {
     const team = getTeam(ctx);
     const date = today(ctx, team);
+    const who = input.member ? lookupMember(ctx, input.member) : null;
+    const memberId = who?.id ?? ctx.actor.memberId;
     const session = ensureSession(ctx.db, team.id, date, getSession(ctx.db, team.id, date));
-    if (!session.skippedMemberIds.includes(ctx.actor.memberId)) {
+    const already = session.skippedMemberIds.includes(memberId);
+    if (!already) {
       ctx.db
         .update(dailySessions)
-        .set({ skippedMemberIds: [...session.skippedMemberIds, ctx.actor.memberId] })
+        .set({ skippedMemberIds: [...session.skippedMemberIds, memberId] })
         .where(eq(dailySessions.id, session.id))
         .run();
     }
-    return ok({ date, skipped: true }, { sessionId: session.id });
+    return ok(
+      {
+        date,
+        skipped: true,
+        member: who && who.id !== ctx.actor.memberId ? who.name : null,
+      },
+      { sessionId: session.id, memberId, added: !already },
+    );
   },
-  undo: (ctx, data: { sessionId: string }) => {
+  undo: (ctx, data: { sessionId: string; memberId?: string; added?: boolean }) => {
+    if (data.added === false) return;
+    const memberId = data.memberId ?? ctx.actor.memberId;
     const s = ctx.db.select().from(dailySessions).where(eq(dailySessions.id, data.sessionId)).get();
     if (!s) return;
     ctx.db
       .update(dailySessions)
-      .set({ skippedMemberIds: s.skippedMemberIds.filter((id) => id !== ctx.actor.memberId) })
+      .set({ skippedMemberIds: s.skippedMemberIds.filter((id) => id !== memberId) })
       .where(eq(dailySessions.id, s.id))
       .run();
   },

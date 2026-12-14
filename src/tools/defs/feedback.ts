@@ -3,16 +3,42 @@ import { z } from "zod";
 import { addDays, type DateStr } from "../../core";
 import { aspectLabel, aspectSchema } from "../../domain/aspects";
 import { newId } from "../../domain/ids";
+import {
+  declineFeedback,
+  isPending,
+  PENDING_DAYS,
+  pendingFeedback,
+  undoDecline,
+} from "../../services/feedback";
+import { memberById } from "../../services/members";
 import { placesByIds } from "../../services/places";
-import { getVisit, restoreVisit, upsertVisit } from "../../services/visits";
-import { type Feedback, feedback, places, type Visit, visits } from "../../store/schema";
+import { getSession } from "../../services/recommendation";
+import {
+  ensureSession,
+  getVisit,
+  restoreMemberVisit,
+  restoreVisit,
+  setMemberVisit,
+  upsertVisit,
+} from "../../services/visits";
+import {
+  dailySessions,
+  type Feedback,
+  feedback,
+  type MemberVisit,
+  places,
+  type Visit,
+  visits,
+} from "../../store/schema";
 import {
   dateField,
   getTeam,
+  lookupMember,
   placeIdField,
   placeView,
   requirePlace,
   resolveDate,
+  teammateField,
   today,
 } from "../helpers";
 import { defineTool, ok, ToolError } from "../types";
@@ -27,13 +53,45 @@ export const reportVisitTool = defineTool({
   name: "report_visit",
   description:
     "Records where the team actually ate on a day, replacing that day's visit (e.g. a correction: " +
-    "'아니 오늘 OO 말고 XX 갔어'). Drives cooldowns.",
-  input: z.object({ place_id: placeIdField, date: dateField }),
+    "'아니 오늘 OO 말고 XX 갔어'). With `member`, records instead that this one person ate there " +
+    "separately ('지수님은 따로 마라탕 먹었대', 'me' for the caller); that feeds only their own " +
+    "cooldown. Drives cooldowns.",
+  input: z.object({ place_id: placeIdField, date: dateField, member: teammateField.optional() }),
   effect: "write",
   handler: (ctx, input) => {
     const team = getTeam(ctx);
     const place = requirePlace(ctx, input.place_id);
     const date = resolveDate(ctx, input.date, team);
+    if (date > today(ctx, team))
+      throw new ToolError("invalid_input", "미래 날짜의 방문은 기록할 수 없어요.");
+    if (input.member) {
+      const who = lookupMember(ctx, input.member);
+      const previous = setMemberVisit(ctx.db, {
+        teamId: team.id,
+        memberId: who.id,
+        placeId: place.id,
+        date,
+        reportedBy: ctx.actor.memberId,
+        now: ctx.now,
+      });
+      // eating elsewhere today also means not joining today's team lunch
+      let skippedSession: string | null = null;
+      if (date === today(ctx, team)) {
+        const session = ensureSession(ctx.db, team.id, date, getSession(ctx.db, team.id, date));
+        if (!session.skippedMemberIds.includes(who.id)) {
+          ctx.db
+            .update(dailySessions)
+            .set({ skippedMemberIds: [...session.skippedMemberIds, who.id] })
+            .where(eq(dailySessions.id, session.id))
+            .run();
+          skippedSession = session.id;
+        }
+      }
+      return ok(
+        { date, place: placeView(place, team), member: who.name, personal: true },
+        { personal: { memberId: who.id, date, previous, skippedSession } },
+      );
+    }
     const previous = upsertVisit(ctx.db, {
       teamId: team.id,
       date,
@@ -47,7 +105,33 @@ export const reportVisitTool = defineTool({
       { date, previous },
     );
   },
-  undo: (ctx, data: { date: string; previous: Visit | null }) => {
+  undo: (
+    ctx,
+    data:
+      | { date: string; previous: Visit | null }
+      | {
+          personal: {
+            memberId: string;
+            date: string;
+            previous: MemberVisit | null;
+            skippedSession?: string | null;
+          };
+        },
+  ) => {
+    if ("personal" in data) {
+      const { memberId, date, previous, skippedSession } = data.personal;
+      restoreMemberVisit(ctx.db, memberId, date, previous);
+      const s = skippedSession
+        ? ctx.db.select().from(dailySessions).where(eq(dailySessions.id, skippedSession)).get()
+        : undefined;
+      if (s)
+        ctx.db
+          .update(dailySessions)
+          .set({ skippedMemberIds: s.skippedMemberIds.filter((id) => id !== memberId) })
+          .where(eq(dailySessions.id, s.id))
+          .run();
+      return;
+    }
     restoreVisit(ctx.db, ctx.actor.teamId, data.date, data.previous);
   },
 });
@@ -236,5 +320,63 @@ export const getHistoryTool = defineTool({
       .orderBy(desc(feedback.date))
       .all();
     return ok({ scope: "me" as const, visits: [], feedback: rows });
+  },
+});
+
+/** The caller's open feedback asks, with place views (shared by get_today). */
+export function pendingView(ctx: Parameters<typeof getTeam>[0], team = getTeam(ctx)) {
+  const me = memberById(ctx.db, team.id, ctx.actor.memberId);
+  if (!me) return [];
+  const asks = pendingFeedback(ctx.db, team, me, ctx.now);
+  const byId = placesByIds(ctx.db, [
+    ...new Set(asks.flatMap((a) => [...(a.placeId ? [a.placeId] : []), ...a.candidateIds])),
+  ]);
+  const view = (id: string) => {
+    const p = byId.get(id);
+    return p ? placeView(p, team) : null;
+  };
+  return asks.map((a) => ({
+    date: a.date,
+    place: a.placeId ? view(a.placeId) : null,
+    candidates: a.placeId ? [] : a.candidateIds.map(view).filter((p) => p !== null),
+  }));
+}
+
+export const getPendingFeedbackTool = defineTool({
+  name: "get_pending_feedback",
+  description:
+    `Lunches from the last ${PENDING_DAYS} days the caller has not rated or declined yet, newest first. ` +
+    "place is where the team went; if null, ask which of candidates they went to. " +
+    "When the user wants to leave feedback, use it to find the day and place, then call submit_feedback " +
+    "(place_id, date) or decline_feedback (date). Never nag users about unanswered feedback. " +
+    "An answer from any channel (Slack, Claude, CLI) closes the ask.",
+  input: z.object({}),
+  effect: "read",
+  handler: (ctx) => ok({ pending: pendingView(ctx) }),
+});
+
+export const declineFeedbackTool = defineTool({
+  name: "decline_feedback",
+  description:
+    "The caller won't rate a day's lunch (didn't go, ate elsewhere alone, or just '패스'). " +
+    "Closes that day's feedback ask in every channel. Does not change the team visit.",
+  input: z.object({ date: dateField }),
+  effect: "write",
+  handler: (ctx, input) => {
+    const team = getTeam(ctx);
+    const date = resolveDate(ctx, input.date, team);
+    const me = memberById(ctx.db, team.id, ctx.actor.memberId);
+    const wasPending = me ? isPending(ctx.db, team, me, date, ctx.now) : false;
+    const inserted = declineFeedback(ctx.db, {
+      teamId: team.id,
+      memberId: ctx.actor.memberId,
+      date,
+      source: ctx.source,
+      now: ctx.now,
+    });
+    return ok({ date, wasPending }, { date, inserted });
+  },
+  undo: (ctx, data: { date: string; inserted: boolean }) => {
+    if (data.inserted) undoDecline(ctx.db, ctx.actor.teamId, ctx.actor.memberId, data.date);
   },
 });

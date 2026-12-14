@@ -14,9 +14,13 @@ features:
   slash_commands:
     - command: /jmc
       description: 채널 연결, 오늘 카드, 도움말
-      usage_hint: "connect <팀 이름> | today | feedback | token | help"
+      usage_hint: "connect <팀 이름> | time | today | feedback | token | login | help"
       should_escape: false
 oauth_config:
+  # 'Slack으로 로그인'(OAuth 커넥터 연결 화면)을 쓸 때만: 공개 주소로 바꿔 주석을 푼다.
+  # 그다음 Basic Information의 Client ID, Client Secret을 jmc config set slack.client_id / slack.client_secret에 넣는다.
+  # redirect_urls:
+  #   - https://<서버 주소>/oauth/slack/callback
   scopes:
     bot:
       - app_mentions:read

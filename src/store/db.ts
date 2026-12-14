@@ -30,4 +30,9 @@ export function openDb(path: string): DB {
   return db;
 }
 
+/** Closes the underlying SQLite handle. */
+export function closeDb(db: DB): void {
+  (db as unknown as { $client: Database.Database }).$client.close();
+}
+
 export { schema };

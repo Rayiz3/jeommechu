@@ -1,4 +1,12 @@
-import { index, integer, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import {
+  index,
+  integer,
+  primaryKey,
+  real,
+  sqliteTable,
+  text,
+  uniqueIndex,
+} from "drizzle-orm/sqlite-core";
 import type { AspectFeedback } from "../domain/aspects";
 
 const createdAt = () =>
@@ -128,6 +136,26 @@ export const dailySessions = sqliteTable(
 );
 
 /** One team visit per team per day (DESIGN.md 5.3). */
+/**
+ * A member saying they won't rate a day's lunch (didn't go, or "패스"). Open feedback asks are
+ * computed (DESIGN.md 8.2); only these refusals need storing.
+ */
+export const feedbackDeclines = sqliteTable(
+  "feedback_declines",
+  {
+    teamId: text("team_id")
+      .notNull()
+      .references(() => teams.id),
+    memberId: text("member_id")
+      .notNull()
+      .references(() => members.id),
+    date: text("date").notNull(),
+    source: text("source").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [primaryKey({ columns: [t.teamId, t.memberId, t.date] })],
+);
+
 export const visits = sqliteTable(
   "visits",
   {
@@ -144,6 +172,31 @@ export const visits = sqliteTable(
     createdAt: createdAt(),
   },
   (t) => [uniqueIndex("visits_team_date").on(t.teamId, t.date)],
+);
+
+/**
+ * A member eating somewhere other than the team on a day ("지수님은 따로 마라탕"). Feeds that
+ * member's own cooldown (DESIGN.md 4.8); team cooldowns use team visits only.
+ */
+export const memberVisits = sqliteTable(
+  "member_visits",
+  {
+    id: text("id").primaryKey(),
+    teamId: text("team_id")
+      .notNull()
+      .references(() => teams.id),
+    memberId: text("member_id")
+      .notNull()
+      .references(() => members.id),
+    placeId: text("place_id")
+      .notNull()
+      .references(() => places.id),
+    date: text("date").notNull(),
+    /** Who reported it (the member themself or a teammate). */
+    reportedBy: text("reported_by").references(() => members.id),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("member_visits_member_date").on(t.memberId, t.date)],
 );
 
 export const feedback = sqliteTable(
@@ -233,17 +286,50 @@ export const apiTokens = sqliteTable(
     memberId: text("member_id")
       .notNull()
       .references(() => members.id),
+    /** personal: a `jmc_` token. oauth: a connector grant (claude.ai, ChatGPT) with rotating tokens. */
+    kind: text("kind", { enum: ["personal", "oauth"] })
+      .notNull()
+      .default("personal"),
     label: text("label"),
+    /** Personal: the token's hash. OAuth: the current access token's hash. */
     hash: text("hash").notNull().unique(),
     /** First characters of the token, to tell tokens apart in lists. */
     prefix: text("prefix").notNull(),
     createdAt: createdAt(),
+    /** Personal: token expiry. OAuth: refresh token expiry (the grant's lifetime). */
     expiresAt: integer("expires_at", { mode: "timestamp_ms" }),
     lastUsedAt: integer("last_used_at", { mode: "timestamp_ms" }),
     revokedAt: integer("revoked_at", { mode: "timestamp_ms" }),
+    clientId: text("client_id"),
+    refreshHash: text("refresh_hash").unique(),
+    accessExpiresAt: integer("access_expires_at", { mode: "timestamp_ms" }),
+    scope: text("scope"),
+    resource: text("resource"),
   },
   (t) => [index("api_tokens_member").on(t.memberId)],
 );
+
+/** OAuth clients from dynamic client registration (RFC 7591), e.g. claude.ai or ChatGPT. */
+export const oauthClients = sqliteTable("oauth_clients", {
+  clientId: text("client_id").primaryKey(),
+  /** The full registered client information, as returned by registration. */
+  info: text("info", { mode: "json" }).$type<Record<string, unknown>>().notNull(),
+  createdAt: createdAt(),
+});
+
+/** One-time codes a member types on the OAuth sign-in page (from Slack `/jmc login` or the CLI). */
+export const loginCodes = sqliteTable("login_codes", {
+  hash: text("hash").primaryKey(),
+  teamId: text("team_id")
+    .notNull()
+    .references(() => teams.id),
+  memberId: text("member_id")
+    .notNull()
+    .references(() => members.id),
+  createdAt: createdAt(),
+  expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+  usedAt: integer("used_at", { mode: "timestamp_ms" }),
+});
 
 export type Team = typeof teams.$inferSelect;
 export type ApiToken = typeof apiTokens.$inferSelect;
@@ -251,6 +337,8 @@ export type Member = typeof members.$inferSelect;
 export type Place = typeof places.$inferSelect;
 export type DailySession = typeof dailySessions.$inferSelect;
 export type Visit = typeof visits.$inferSelect;
+export type MemberVisit = typeof memberVisits.$inferSelect;
 export type Feedback = typeof feedback.$inferSelect;
+export type FeedbackDecline = typeof feedbackDeclines.$inferSelect;
 export type Ban = typeof bans.$inferSelect;
 export type EventRow = typeof events.$inferSelect;

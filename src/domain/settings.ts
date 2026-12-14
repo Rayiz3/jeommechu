@@ -29,8 +29,11 @@ export const algoParamsSchema = z.object({
 });
 
 export const teamSettingsSchema = z.object({
+  /** Lunch card (announcement + recommendations). */
   lunchTime: time.default("12:00"),
-  feedbackTime: time.default("13:30"),
+  /** Fixed time for the feedback question. null: `feedbackDelayMinutes` after lunchTime. */
+  feedbackTime: time.nullable().default(null),
+  feedbackDelayMinutes: z.number().int().min(10).max(720).default(90),
   workdays: z.array(z.enum(WEEKDAYS)).default(["mon", "tue", "wed", "thu", "fri"]),
   skipHolidays: z.boolean().default(true),
   recommendCount: z.number().int().min(1).max(5).default(3),
@@ -50,6 +53,31 @@ export type MemberSettings = z.infer<typeof memberSettingsSchema>;
 
 export function resolveTeamSettings(raw: unknown): TeamSettings {
   return teamSettingsSchema.parse(raw ?? {});
+}
+
+const toMinutes = (hhmm: string) => {
+  const [h, m] = hhmm.split(":").map(Number);
+  return h! * 60 + m!;
+};
+const toHHMM = (min: number) =>
+  `${String(Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;
+
+/** When the feedback question goes out: the fixed time, or lunch time + delay (default 90 min). */
+export function feedbackTimeOf(s: TeamSettings): string {
+  return (
+    s.feedbackTime ??
+    toHHMM(Math.min(toMinutes(s.lunchTime) + s.feedbackDelayMinutes, 23 * 60 + 59))
+  );
+}
+
+/** Korean error when the times don't make sense (the question must come after lunch, same day). */
+export function checkTeamTimes(s: TeamSettings): string | null {
+  const lunch = toMinutes(s.lunchTime);
+  if (!s.feedbackTime && lunch + s.feedbackDelayMinutes > 23 * 60 + 59)
+    return "후기 질문 시각이 자정을 넘어요. 점심 시각이나 간격을 줄여 주세요.";
+  if (toMinutes(feedbackTimeOf(s)) <= lunch)
+    return `후기 질문 시각(${feedbackTimeOf(s)})은 점심 안내(${s.lunchTime})보다 뒤여야 해요.`;
+  return null;
 }
 
 export function resolveMemberSettings(raw: unknown): MemberSettings {

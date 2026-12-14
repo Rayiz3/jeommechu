@@ -2,8 +2,9 @@ import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { addDays, type DateStr, isDateStr, todayIn } from "../core";
 import { genreLabel } from "../domain/genres";
+import { sameName, teamMembers } from "../services/members";
 import { placeDistance, representativePrice } from "../services/places";
-import { type Place, places, type Team, teams } from "../store/schema";
+import { type Member, type Place, places, type Team, teams } from "../store/schema";
 import { type ToolContext, ToolError } from "./types";
 
 export const placeIdField = z
@@ -13,6 +14,34 @@ export const dateField = z
   .string()
   .optional()
   .describe("today | yesterday | YYYY-MM-DD in the team time zone. Defaults to today.");
+
+export const teammateField = z
+  .string()
+  .min(1)
+  .describe("A teammate's name, member ID or Slack mention (<@U…>); 'me' for the caller");
+
+/** An active teammate by ID, name, Slack mention/ID, or "me". */
+export function lookupMember(ctx: ToolContext, query: string): Member {
+  const all = teamMembers(ctx.db, ctx.actor.teamId);
+  const q = query.trim().replace(/^@/, "");
+  if (/^(me|나|저|본인)$/i.test(q)) {
+    const self = all.find((m) => m.id === ctx.actor.memberId);
+    if (self) return self;
+  }
+  const slackId =
+    /^<@([A-Z0-9_]+)(?:\|[^>]*)?>$/.exec(q)?.[1] ?? (/^U[A-Z0-9_]{5,}$/.test(q) ? q : null);
+  const plain = q.replace(/\s*(님|씨)$/, "");
+  const hit =
+    all.find((m) => m.id === q) ??
+    (slackId ? all.find((m) => m.slackUserId === slackId) : undefined) ??
+    all.find((m) => m.name === plain) ??
+    all.find((m) => sameName(m.name, plain));
+  if (!hit)
+    throw new ToolError("not_found", `팀원을 찾을 수 없어요: ${query}`, {
+      members: all.map((m) => m.name),
+    });
+  return hit;
+}
 
 export function getTeam(ctx: ToolContext): Team {
   const team = ctx.db.select().from(teams).where(eq(teams.id, ctx.actor.teamId)).get();

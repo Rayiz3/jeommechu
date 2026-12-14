@@ -2,7 +2,14 @@ import { and, eq } from "drizzle-orm";
 import type { DateStr } from "../core";
 import { newId } from "../domain/ids";
 import type { DB } from "../store/db";
-import { type DailySession, dailySessions, type Visit, visits } from "../store/schema";
+import {
+  type DailySession,
+  dailySessions,
+  type MemberVisit,
+  memberVisits,
+  type Visit,
+  visits,
+} from "../store/schema";
 
 export function getVisit(db: DB, teamId: string, date: DateStr): Visit | null {
   return (
@@ -58,6 +65,60 @@ export function restoreVisit(db: DB, teamId: string, date: DateStr, previous: Vi
       .values({ ...previous, createdAt: new Date(previous.createdAt) })
       .run();
   }
+}
+
+/** One member's separate lunch on a day (one per member per day). Returns the previous row. */
+export function setMemberVisit(
+  db: DB,
+  v: {
+    teamId: string;
+    memberId: string;
+    placeId: string;
+    date: DateStr;
+    reportedBy: string;
+    now: Date;
+  },
+): MemberVisit | null {
+  const previous =
+    db
+      .select()
+      .from(memberVisits)
+      .where(and(eq(memberVisits.memberId, v.memberId), eq(memberVisits.date, v.date)))
+      .get() ?? null;
+  if (previous) {
+    db.update(memberVisits)
+      .set({ placeId: v.placeId, reportedBy: v.reportedBy, createdAt: v.now })
+      .where(eq(memberVisits.id, previous.id))
+      .run();
+  } else {
+    db.insert(memberVisits)
+      .values({
+        id: newId("mv"),
+        teamId: v.teamId,
+        memberId: v.memberId,
+        placeId: v.placeId,
+        date: v.date,
+        reportedBy: v.reportedBy,
+        createdAt: v.now,
+      })
+      .run();
+  }
+  return previous;
+}
+
+export function restoreMemberVisit(
+  db: DB,
+  memberId: string,
+  date: string,
+  previous: MemberVisit | null,
+): void {
+  db.delete(memberVisits)
+    .where(and(eq(memberVisits.memberId, memberId), eq(memberVisits.date, date)))
+    .run();
+  if (previous)
+    db.insert(memberVisits)
+      .values({ ...previous, createdAt: new Date(previous.createdAt) })
+      .run();
 }
 
 /** Today's session, creating an empty one (no recommendation) when a choice comes first. */
