@@ -3,6 +3,7 @@ import { TAGS } from "../../domain/aspects";
 import { genreLabel } from "../../domain/genres";
 import { formatDistance, formatPrice, reasonText } from "../../domain/reasons";
 import type { SlackCardLine } from "../../store/schema";
+import { M } from "./messages";
 
 /** Block Kit builders (DESIGN.md 5.1, 5.2, 5.4). Pure: data in, blocks out. */
 
@@ -71,7 +72,7 @@ export interface CardState {
 }
 
 export function lunchCard(state: CardState): { text: string; blocks: Block[] } {
-  const blocks: Block[] = [{ type: "header", text: plain(`🍚 오늘의 JMC (${state.date})`) }];
+  const blocks: Block[] = [{ type: "header", text: plain(M.card.header(state.date)) }];
   state.lines.forEach((line, i) => {
     const chosen = state.confirmed?.placeId === line.placeId;
     blocks.push(
@@ -79,7 +80,7 @@ export function lunchCard(state: CardState): { text: string; blocks: Block[] } {
         `${chosen ? "✅" : `${i + 1})`} ${line.text}`,
         button(
           `jmc_pick_${i}`,
-          chosen ? "확정됨" : "여기로",
+          chosen ? M.card.picked : M.card.pick,
           line.placeId,
           chosen ? "primary" : undefined,
         ),
@@ -90,16 +91,20 @@ export function lunchCard(state: CardState): { text: string; blocks: Block[] } {
   if (state.confirmed) {
     const inList = state.lines.some((l) => l.placeId === state.confirmed!.placeId);
     status.push(
-      `✅ ${state.confirmed.by ? `${esc(state.confirmed.by)}님이 ` : ""}*${esc(state.confirmed.name)}*(으)로 확정했어요${inList ? "" : " (목록 밖)"}`,
+      M.card.confirmed(
+        state.confirmed.by ? esc(state.confirmed.by) : null,
+        esc(state.confirmed.name),
+        inList,
+      ),
     );
   }
-  if (state.skipped.length) status.push(`🙅 오늘 패스: ${state.skipped.map(esc).join(", ")}`);
+  if (state.skipped.length) status.push(M.card.skipped(state.skipped.map(esc).join(", ")));
   if (state.feedback?.responses) {
     const f = state.feedback;
     status.push(
       [
-        `💬 피드백 ${f.responses}명`,
-        ...(f.average !== null ? [`평균 ★${f.average.toFixed(1)}`] : []),
+        M.card.feedbackCount(f.responses),
+        ...(f.average !== null ? [M.card.feedbackAverage(f.average.toFixed(1))] : []),
         ...f.tags.slice(0, 3).map(([label, n]) => `${esc(label)} ${n}`),
       ].join(" · "),
     );
@@ -107,15 +112,15 @@ export function lunchCard(state: CardState): { text: string; blocks: Block[] } {
   if (status.length) blocks.push(section(status.join("\n")));
   blocks.push(
     actions([
-      button("jmc_reroll", "🔄 다시 뽑기", "reroll"),
-      button("jmc_skip", "🙅 오늘 패스", "skip"),
+      button("jmc_reroll", M.card.reroll, "reroll"),
+      button("jmc_skip", M.card.skip, "skip"),
     ]),
   );
-  blocks.push(context("스레드에 `2번`, `오늘은 국밥 감`, `중식 말고 다시`처럼 답장해도 돼요."));
+  blocks.push(context(M.card.hint));
   const names = state.lines.map((l) => l.text.match(/^\*(.+?)\*/)?.[1] ?? "").join(" / ");
   const text = state.confirmed
-    ? `🍚 오늘은 ${state.confirmed.name}(으)로 확정했어요`
-    : `🍚 오늘의 JMC: ${names}`;
+    ? M.card.notifyConfirmed(state.confirmed.name)
+    : M.card.notifyCandidates(names);
   return { text, blocks };
 }
 
@@ -150,11 +155,11 @@ export function feedbackForm(opts: {
   question?: string;
 }): { text: string; blocks: Block[] } {
   const v = fbValue(opts.teamId, opts.date, opts.place.id);
-  const q = opts.question ?? `오늘 *${esc(opts.place.name)}* 가셨나요?`;
+  const q = opts.question ?? M.feedback.question(esc(opts.place.name));
   return {
-    text: `${opts.place.name} 어땠어요?`,
+    text: M.feedback.notify(opts.place.name),
     blocks: [
-      section(`${q}\n별점과 태그를 고르고 *보내기*를 눌러 주세요. 안 해도 괜찮아요.`),
+      section(`${q}\n${M.feedback.formHint}`),
       actions(
         [
           {
@@ -174,9 +179,9 @@ export function feedbackForm(opts: {
         "jmc_fb_input",
       ),
       actions([
-        button("jmc_fb_submit", "보내기", v, "primary"),
-        button("jmc_fb_other", "다른 곳 갔어요", v),
-        button("jmc_fb_none", "안 먹음 / 따로", v),
+        button("jmc_fb_submit", M.feedback.submit, v, "primary"),
+        button("jmc_fb_other", M.feedback.otherPlace, v),
+        button("jmc_fb_none", M.feedback.none, v),
       ]),
     ],
   };
@@ -189,17 +194,17 @@ export function feedbackWhere(opts: {
 }): { text: string; blocks: Block[] } {
   const v = fbValue(opts.teamId, opts.date, "");
   return {
-    text: "오늘 점심 어디서 드셨어요?",
+    text: M.feedback.where,
     blocks: [
-      section("오늘 점심 어디서 드셨어요? 안 알려줘도 괜찮아요."),
+      section(M.feedback.whereHint),
       actions([
         ...opts.candidates
           .slice(0, 5)
           .map((c, i) =>
             button(`jmc_fb_place_${i}`, c.name, fbValue(opts.teamId, opts.date, c.id)),
           ),
-        button("jmc_fb_other", "다른 곳", v),
-        button("jmc_fb_none", "안 먹음 / 따로", v),
+        button("jmc_fb_other", M.feedback.otherPlaceShort, v),
+        button("jmc_fb_none", M.feedback.none, v),
       ]),
     ],
   };
@@ -220,19 +225,58 @@ export function readFeedbackState(values: any): { rating: number | null; tags: s
 
 // ── misc ─────────────────────────────────────────────────────────────────────
 
+/** Slack rejects a section text over 3000 characters and a message over 50 blocks. */
+export const SECTION_LIMIT = 3000;
+const MAX_SECTIONS = 45;
+
+/**
+ * Splits text into section-sized chunks at line breaks. A ``` code block (table output) is
+ * closed and reopened in every chunk so each one still renders as code.
+ */
+export function chunkText(text: string, limit = SECTION_LIMIT): string[] {
+  const fenced = text.startsWith("```") && text.endsWith("```") && text.length > 6;
+  const body = fenced ? text.slice(3, -3) : text;
+  const room = limit - (fenced ? 6 : 0);
+  const chunks: string[] = [];
+  let cur = "";
+  const push = () => {
+    if (cur) chunks.push(fenced ? `\`\`\`${cur}\`\`\`` : cur);
+    cur = "";
+  };
+  for (const raw of body.split("\n")) {
+    // a single line longer than a chunk is cut hard
+    for (let line = raw; ; ) {
+      const piece = line.slice(0, room);
+      const next = cur ? `${cur}\n${piece}` : piece;
+      if (next.length > room) {
+        push();
+        cur = piece;
+      } else cur = next;
+      line = line.slice(room);
+      if (!line) break;
+      push();
+    }
+  }
+  push();
+  return chunks.length ? chunks : [text];
+}
+
 export function textBlocks(text: string, undo?: { teamId: string; eventId: number }): Block[] {
-  const blocks: Block[] = [section(text)];
+  let chunks = chunkText(text);
+  if (chunks.length > MAX_SECTIONS)
+    chunks = [...chunks.slice(0, MAX_SECTIONS), M.reply.omitted(chunks.length - MAX_SECTIONS)];
+  const blocks: Block[] = chunks.map((c) => section(c));
   if (undo)
-    blocks.push(actions([button("jmc_undo", "되돌리기", `${undo.teamId}|${undo.eventId}`)]));
+    blocks.push(actions([button("jmc_undo", M.reply.undo, `${undo.teamId}|${undo.eventId}`)]));
   return blocks;
 }
 
 export function confirmBlocks(teamId: string, summary: string, token: string): Block[] {
   return [
-    section(`⚠️ ${esc(summary)}\n계속할까요?`),
+    section(M.reply.confirmAsk(esc(summary))),
     actions([
-      button("jmc_confirm", "확인", `${teamId}|${token}`, "danger"),
-      button("jmc_cancel", "취소", `${teamId}|${token}`),
+      button("jmc_confirm", M.reply.confirmYes, `${teamId}|${token}`, "danger"),
+      button("jmc_cancel", M.reply.confirmNo, `${teamId}|${token}`),
     ]),
   ];
 }
@@ -242,16 +286,14 @@ export function linkPromptBlocks(
   candidates: { id: string; name: string }[],
 ): Block[] {
   return [
-    section(
-      "JMC에 이미 같은 이름의 팀원이 있어요. 본인이라면 연결해 주세요. 그동안의 기록이 이어져요.",
-    ),
+    section(M.member.linkPrompt),
     actions([
       ...candidates
         .slice(0, 4)
         .map((c, i) =>
-          button(`jmc_link_yes_${i}`, `네, 제가 ${c.name}이에요`, `${teamId}|${c.id}`, "primary"),
+          button(`jmc_link_yes_${i}`, M.member.linkYes(c.name), `${teamId}|${c.id}`, "primary"),
         ),
-      button("jmc_link_no", "아니요, 새로 등록할게요", teamId),
+      button("jmc_link_no", M.member.linkNo, teamId),
     ]),
   ];
 }

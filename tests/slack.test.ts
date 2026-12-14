@@ -1,6 +1,6 @@
 import { MockLanguageModelV4 } from "ai/test";
 import { beforeEach, describe, expect, it } from "vitest";
-import type { Block } from "../src/adapters/slack/blocks";
+import { type Block, chunkText } from "../src/adapters/slack/blocks";
 import { type SlackPort, SlackService } from "../src/adapters/slack/service";
 import { resolveTeamSettings } from "../src/domain/settings";
 import { aiSdkBackend, type Llm } from "../src/llm";
@@ -24,7 +24,13 @@ class FakeSlack implements SlackPort {
   updates: Msg[] = [];
   ephemerals: (Msg & { user: string })[] = [];
   constructor(private names: Record<string, string>) {}
+  /** Rejects the next message that carries blocks, as Slack does with invalid_blocks. */
+  failBlocks = false;
   async post(m: Msg) {
+    if (this.failBlocks && m.blocks) {
+      this.failBlocks = false;
+      throw new Error("An API error occurred: invalid_blocks");
+    }
     const ts = String(++this.seq);
     this.posts.push({ ...m, ts });
     return { channel: m.channel, ts };
@@ -275,6 +281,26 @@ describe("natural language with an LLM", () => {
     const reply = slack.posts.at(-1)!;
     expect(reply.text).toContain("김밥천국");
     expect(FakeSlack.buttons(reply.blocks, "jmc_undo")).toHaveLength(1);
+  });
+
+  it("still answers in plain text when Slack rejects the blocks", async () => {
+    svc = service(llmCalling("ban_place", (i) => ({ place_id: i.김밥천국, days: 14 })));
+    slack.failBlocks = true;
+    await svc.onMention({ channel: C, user: "U_JISU" }, "<@UBOT> 김밥천국 2주 동안 빼줘");
+    const reply = slack.posts.at(-1)!;
+    expect(reply.blocks).toBeUndefined();
+    expect(reply.text).toContain("김밥천국");
+  });
+
+  it("splits a long table into code blocks Slack accepts", () => {
+    const table = `\`\`\`${Array.from({ length: 200 }, (_, i) => `${i}  김밥천국 지점 ${i}  한식  120m`).join("\n")}\`\`\``;
+    const chunks = chunkText(table);
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const c of chunks) {
+      expect(c.length).toBeLessThanOrEqual(3000);
+      expect(c.startsWith("```") && c.endsWith("```")).toBe(true);
+    }
+    expect(chunks.map((c) => c.slice(3, -3)).join("\n")).toBe(table.slice(3, -3));
   });
 
   it("asks for confirmation on destructive calls", async () => {

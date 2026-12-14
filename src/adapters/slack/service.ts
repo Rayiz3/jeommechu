@@ -65,8 +65,10 @@ import {
   lunchCard,
   parseFbValue,
   readFeedbackState,
+  SECTION_LIMIT,
   textBlocks,
 } from "./blocks";
+import { M } from "./messages";
 
 /**
  * Slack behaviour (DESIGN.md 5). Bolt-free so it can be tested with a fake `SlackPort`;
@@ -134,15 +136,7 @@ const FEEDBACK_ANSWER = new Set(["submit_feedback", "decline_feedback", "report_
 const CARD_TOOLS = new Set(["confirm_choice", "reroll_today", "skip_today"]);
 const LINK_TTL_MS = 10 * 60_000;
 
-export const HELP = [
-  "*JMC 사용법*",
-  "• 점심 카드의 버튼을 누르거나 스레드에 `2번`, `오늘은 국밥 감`, `중식 말고 다시`, `패스`처럼 답장해요.",
-  "• 봇을 멘션하면 무엇이든 부탁할 수 있어요. 예: `@JMC 김밥천국 2주 동안 빼줘`",
-  "• DM으로 피드백을 남길 수 있어요. 예: `어제 국밥 짰어`",
-  "• `/jmc connect <팀 이름>` 이 채널을 팀에 연결 (처음 한 번)",
-  "• `/jmc time` 점심 안내·후기 질문 시각 보기/바꾸기 (예: `/jmc time 11:30`, `/jmc time 후기 2시간 뒤`)",
-  "• `/jmc today` 오늘 카드 올리기 · `/jmc feedback` 피드백 DM 지금 보내기 (관리자) · `/jmc token` MCP 개인 토큰 · `/jmc login` claude.ai·ChatGPT 커넥터 로그인 코드",
-].join("\n");
+export const HELP = M.help;
 
 export class SlackService {
   private pending = new Map<string, { run: (actor: Actor) => Promise<void>; expires: number }>();
@@ -197,11 +191,24 @@ export class SlackService {
     } catch (e) {
       if (e instanceof ToolError) return { kind: "error", message: e.message };
       this.log(`[slack] ${name} 실패: ${(e as Error).stack ?? e}`, "error");
-      return { kind: "error", message: "처리하다 문제가 생겼어요. 잠시 후 다시 시도해 주세요." };
+      return { kind: "error", message: M.reply.failed };
     }
   }
 
   private async reply(where: Where, text: string, blocks?: Block[]): Promise<void> {
+    try {
+      await this.send(where, text, blocks);
+    } catch (e) {
+      if (!blocks) throw e;
+      // never leave the user with silence: retry as plain, shortened text
+      this.log(`[slack] 블록 전송 실패, 일반 텍스트로 다시 보냄: ${(e as Error).message}`, "warn");
+      const short =
+        text.length > SECTION_LIMIT ? `${text.slice(0, SECTION_LIMIT)}${M.reply.truncated}` : text;
+      await this.send(where, short);
+    }
+  }
+
+  private async send(where: Where, text: string, blocks?: Block[]): Promise<void> {
     if (where.ephemeral)
       await this.d.slack.ephemeral({
         channel: where.channel,
@@ -236,7 +243,7 @@ export class SlackService {
     this.pending.set(`${team.id}:${where.user}`, { run: fn, expires: Date.now() + LINK_TTL_MS });
     await this.reply(
       { ...where, ephemeral: true },
-      "JMC에 같은 이름의 팀원이 있어요. 본인인가요?",
+      M.member.linkAsk,
       linkPromptBlocks(
         team.id,
         r.candidates.map((m) => ({ id: m.id, name: m.name })),
@@ -257,11 +264,11 @@ export class SlackService {
             displayName: await this.d.slack.displayName(where.user),
           });
     } catch (e) {
-      return this.reply({ ...where, ephemeral: true }, `⚠️ ${(e as Error).message}`);
+      return this.reply({ ...where, ephemeral: true }, M.reply.error((e as Error).message));
     }
     await this.reply(
       { ...where, ephemeral: true },
-      yes ? `🔗 ${member.name}(으)로 연결했어요.` : `👤 ${member.name}(으)로 등록했어요.`,
+      yes ? M.member.linked(member.name) : M.member.registered(member.name),
     );
     const key = `${team.id}:${where.user}`;
     const p = this.pending.get(key);
@@ -298,7 +305,7 @@ export class SlackService {
     if (lines.length === 0) {
       const posted = await this.d.slack.post({
         channel: team.slackChannel,
-        text: "🍚 오늘은 추천할 수 있는 지점이 없어요. 지점을 추가하거나 밴·거리 조건을 확인해 주세요.",
+        text: M.card.empty,
       });
       saveSlackCard(this.d.db, session.id, { ts: posted.ts, lines: [] });
       return;
@@ -348,7 +355,8 @@ export class SlackService {
     const input = kind === "pick" ? { place_id: placeId } : {};
     await this.withMember(team, { ...where, ephemeral: true }, async (actor) => {
       const r = await this.run(actor, name, input);
-      if (r.kind === "error") return this.reply({ ...where, ephemeral: true }, `⚠️ ${r.message}`);
+      if (r.kind === "error")
+        return this.reply({ ...where, ephemeral: true }, M.reply.error(r.message));
       if (r.kind === "ok") await this.afterCardTool(team, name, r.result);
     });
   }
@@ -367,11 +375,7 @@ export class SlackService {
 
   async onMention(where: Where, text: string): Promise<void> {
     const team = this.teamOfChannel(where.channel);
-    if (!team)
-      return this.reply(
-        { ...where, ephemeral: true },
-        "이 채널은 아직 팀에 연결되지 않았어요. `/jmc connect <팀 이름>`으로 연결해 주세요.",
-      );
+    if (!team) return this.reply({ ...where, ephemeral: true }, M.member.channelNotConnected);
     await this.withMember(team, where, (actor) =>
       this.handleText(team, actor, text, "mention", where),
     );
@@ -387,11 +391,7 @@ export class SlackService {
       .sort((a, b) => Number(Boolean(a.deactivatedAt)) - Number(Boolean(b.deactivatedAt)));
     const member = rows[0];
     const team = member ? this.teamById(member.teamId) : null;
-    if (!member || !team)
-      return this.reply(
-        where,
-        "아직 팀에 등록되지 않았어요. 점심 채널에서 JMC 카드에 반응하거나 봇을 멘션하면 자동으로 등록돼요.",
-      );
+    if (!member || !team) return this.reply(where, M.member.notRegistered);
     const ask = this.openQuestion(team, member);
     if (ask) return this.answerQuestion(team, actorOf(member), ask, text, where);
     await this.handleText(team, actorOf(member), text, "dm", where);
@@ -453,7 +453,7 @@ export class SlackService {
       const names = placesByIds(this.d.db, ask.candidateIds);
       return this.reply(
         where,
-        "어디서 드셨는지 먼저 알려 주세요. 위 버튼을 누르거나 지점 이름만 보내 주시면 돼요.",
+        M.feedback.whereFirst,
         feedbackWhere({
           teamId: team.id,
           date: ask.date,
@@ -556,26 +556,14 @@ export class SlackService {
           tools: toolsFor(context, this.toolSchemas),
         });
         if (parsed.calls.length === 0)
-          return this.reply(
-            where,
-            parsed.text || "무엇을 도와드릴지 잘 모르겠어요. `도움말`이라고 보내 보세요.",
-          );
+          return this.reply(where, parsed.text || M.reply.notUnderstood);
         calls = parsed.calls;
       } catch (e) {
         this.log(`[slack] LLM 실패: ${(e as Error).message}`, "warn");
-        return this.reply(
-          where,
-          "⚠️ 자연어 해석에 실패했어요. 버튼이나 짧은 답장(`2번`, 지점 이름)을 써 주세요.",
-        );
+        return this.reply(where, M.reply.llmFailed);
       }
     }
-    if (!calls)
-      return this.reply(
-        where,
-        this.d.llm
-          ? "무엇을 도와드릴지 잘 모르겠어요."
-          : "알아듣지 못했어요. 이 서버에는 LLM이 설정되지 않아 `2번`, 지점 이름, `다시`, `패스` 같은 짧은 답장과 버튼만 이해해요.",
-      );
+    if (!calls) return this.reply(where, this.d.llm ? M.reply.notUnderstoodShort : M.reply.noLlm);
 
     for (const call of calls) await this.execCall(team, actor, call, raw, where, context);
   }
@@ -590,13 +578,13 @@ export class SlackService {
   ): Promise<void> {
     if (call.name === "confirm") return; // never from text
     const r = await this.run(actor, call.name, call.input, raw);
-    if (r.kind === "error") return this.reply(where, `⚠️ ${r.message}`);
+    if (r.kind === "error") return this.reply(where, M.reply.error(r.message));
     if (r.kind === "confirm")
       return this.reply(where, r.summary, confirmBlocks(team.id, r.summary, r.token));
 
     if (CARD_TOOLS.has(call.name)) await this.afterCardTool(team, call.name, r.result);
     let text = formatResult(call.name, r.result);
-    if (call.name === "reroll_today") text = "🔄 다시 뽑았어요. 카드를 고쳤어요.";
+    if (call.name === "reroll_today") text = M.card.rerolled;
     if (TABLE_TOOLS.has(call.name)) text = `\`\`\`${text}\`\`\``;
     const def = this.d.registry.get(call.name);
     const undo =
@@ -611,7 +599,7 @@ export class SlackService {
         teamId: team.id,
         date: r.result.date,
         place: { id: r.result.place.id, name: r.result.place.name },
-        question: `*${esc(r.result.place.name)}* 어땠어요?`,
+        question: M.feedback.questionShort(esc(r.result.place.name)),
       });
       await this.d.slack.post({ channel: where.channel, ...form });
     }
@@ -623,14 +611,15 @@ export class SlackService {
     const [teamId = "", token = ""] = value.split("|");
     const team = this.teamById(teamId);
     if (!team) return;
-    if (!accept) return this.reply({ ...where, ephemeral: true }, "취소했어요.");
+    if (!accept) return this.reply({ ...where, ephemeral: true }, M.reply.cancelled);
     await this.withMember(team, { ...where, ephemeral: true }, async (actor) => {
       const r = await this.run(actor, "confirm", { token });
-      if (r.kind === "error") return this.reply({ ...where, ephemeral: true }, `⚠️ ${r.message}`);
+      if (r.kind === "error")
+        return this.reply({ ...where, ephemeral: true }, M.reply.error(r.message));
       if (r.kind !== "ok") return;
       const inner = r.result;
       if (CARD_TOOLS.has(inner.tool)) await this.afterCardTool(team, inner.tool, inner.result);
-      await this.reply(where, `✅ ${formatResult(inner.tool, inner.result)}`);
+      await this.reply(where, M.reply.done(formatResult(inner.tool, inner.result)));
     });
   }
 
@@ -640,8 +629,9 @@ export class SlackService {
     if (!team) return;
     await this.withMember(team, { ...where, ephemeral: true }, async (actor) => {
       const r = await this.run(actor, "undo", { event_id: Number(eventId) });
-      if (r.kind === "error") return this.reply({ ...where, ephemeral: true }, `⚠️ ${r.message}`);
-      await this.reply({ ...where, ephemeral: true }, "↩️ 되돌렸어요.");
+      if (r.kind === "error")
+        return this.reply({ ...where, ephemeral: true }, M.reply.error(r.message));
+      await this.reply({ ...where, ephemeral: true }, M.reply.undone);
       await this.refreshCard(team);
     });
   }
@@ -706,7 +696,7 @@ export class SlackService {
       return this.d.slack.ephemeral({
         channel: msg.channel,
         user: msg.user,
-        text: "별점이나 태그를 하나 이상 골라 주세요.",
+        text: M.feedback.pickSomething,
       });
     const aspects = tags.map(tagToAspect).filter((a) => a !== null);
     const r = await this.run(who.actor, "submit_feedback", {
@@ -717,8 +707,8 @@ export class SlackService {
     });
     const text =
       r.kind === "ok"
-        ? `💬 고마워요! ${r.result.place.name} 피드백을 저장했어요.${rating ? ` ${"★".repeat(rating)}` : ""}`
-        : `⚠️ ${r.kind === "error" ? r.message : "확인이 필요해요."}`;
+        ? M.feedback.saved(r.result.place.name, rating)
+        : M.reply.error(r.kind === "error" ? r.message : M.reply.needsConfirm);
     await this.d.slack.update({
       channel: msg.channel,
       ts: msg.ts,
@@ -742,7 +732,7 @@ export class SlackService {
       return this.d.slack.update({
         channel: msg.channel,
         ts: msg.ts,
-        text: `⚠️ ${r.kind === "error" ? r.message : "확인이 필요해요."}`,
+        text: M.reply.error(r.kind === "error" ? r.message : M.reply.needsConfirm),
       });
     await this.d.slack.update({
       channel: msg.channel,
@@ -751,7 +741,7 @@ export class SlackService {
         teamId: v.teamId,
         date: v.date,
         place: { id: r.result.place.id, name: r.result.place.name },
-        question: `📍 *${esc(r.result.place.name)}* 방문으로 기록했어요. 어땠어요?`,
+        question: M.feedback.questionAfterVisit(esc(r.result.place.name)),
       }),
     });
   }
@@ -760,7 +750,7 @@ export class SlackService {
     await this.d.slack.update({
       channel: msg.channel,
       ts: msg.ts,
-      text: "어디 가셨는지 지점 이름으로 답장해 주세요. 예: `김밥천국`",
+      text: M.feedback.askPlaceName,
     });
   }
 
@@ -771,7 +761,7 @@ export class SlackService {
     await this.d.slack.update({
       channel: msg.channel,
       ts: msg.ts,
-      text: "알겠어요. 다음에 또 물어볼게요. 🙂",
+      text: M.feedback.declined,
     });
   }
 
@@ -786,27 +776,19 @@ export class SlackService {
     const team = this.teamOfChannel(where.channel);
     if (sub === "token" || sub === "토큰") return this.issueTokenFor(team, w, "token");
     if (sub === "login" || sub === "로그인") return this.issueTokenFor(team, w, "login");
-    if (!team)
-      return this.reply(
-        w,
-        "이 채널은 아직 팀에 연결되지 않았어요. `/jmc connect <팀 이름>`으로 연결해 주세요.",
-      );
+    if (!team) return this.reply(w, M.member.channelNotConnected);
     if (sub === "today" || sub === "오늘")
       return this.withMember(team, w, async () => {
         await this.postLunchCard(team);
-        await this.reply(w, "🍚 오늘 카드를 올렸어요.");
+        await this.reply(w, M.command.cardPosted);
       });
     if (sub === "feedback" || sub === "피드백")
       return this.withMember(team, w, async (actor) => {
-        if (actor.role !== "admin") return this.reply(w, "관리자만 할 수 있어요.");
+        if (actor.role !== "admin") return this.reply(w, M.command.adminOnly);
         const session = getSession(this.d.db, team.id, todayIn(team.timezone, this.now()));
-        if (session?.feedbackSentAt)
-          return this.reply(
-            w,
-            "오늘 후기 질문은 이미 보냈어요. 답하지 않은 분께 다시 보내지는 않아요.",
-          );
+        if (session?.feedbackSentAt) return this.reply(w, M.command.feedbackAlreadySent);
         const n = await this.sendFeedbackDms(team);
-        await this.reply(w, `💬 후기 질문 DM을 ${n}명에게 보냈어요.`);
+        await this.reply(w, M.command.feedbackSent(n));
       });
     if (sub === "time" || sub === "시간" || sub === "시각")
       return this.withMember(team, w, (actor) => this.timeCommand(team, actor, arg, w));
@@ -821,17 +803,16 @@ export class SlackService {
     const schedule = (s: TeamSettings) => ({ lunchAt: s.lunchTime, feedbackAt: feedbackTimeOf(s) });
     if (cmd.kind === "error") return this.reply(w, cmd.message);
     if (cmd.kind === "show") {
-      const how = current.feedbackTime ? "고정 시각" : `점심 ${current.feedbackDelayMinutes}분 뒤`;
-      return this.reply(
-        w,
-        `${scheduleLine(schedule(current))} (${how})\n바꾸기: \`/jmc time 11:30\` · \`/jmc time 후기 2시간 뒤\` · \`/jmc time 후기 13:30\` (관리자)`,
-      );
+      const how = current.feedbackTime
+        ? M.command.timeFixed
+        : M.command.timeDelay(current.feedbackDelayMinutes);
+      return this.reply(w, M.command.timeShow(scheduleLine(schedule(current)), how));
     }
-    if (actor.role !== "admin") return this.reply(w, "알림 시각은 관리자만 바꿀 수 있어요.");
+    if (actor.role !== "admin") return this.reply(w, M.command.timeAdminOnly);
     // check before asking for confirmation
     const next = teamSettingsSchema.safeParse(mergeSettings(team.settings, cmd.patch));
-    const problem = next.success ? checkTeamTimes(next.data) : "설정 값이 올바르지 않아요.";
-    if (problem) return this.reply(w, `⚠️ ${problem}`);
+    const problem = next.success ? checkTeamTimes(next.data) : M.command.badSettings;
+    if (problem) return this.reply(w, M.reply.error(problem));
     await this.execCall(
       team,
       actor,
@@ -857,49 +838,32 @@ export class SlackService {
         const m = this.d.db.select().from(members).where(eq(members.slackUserId, where.user)).get();
         return m ? this.teamById(m.teamId) : null;
       })();
-    if (!team) return this.reply(where, "먼저 점심 채널에서 JMC를 써서 팀원으로 등록해 주세요.");
+    if (!team) return this.reply(where, M.member.registerFirst);
     await this.withMember(team, where, async (actor) => {
       const member = memberBySlackId(this.d.db, team.id, where.user);
       if (!member || member.id !== actor.memberId) return;
       if (kind === "login") {
         const { code } = createLoginCode(this.d.db, member, this.now());
         const url = this.d.publicUrl ? `${this.d.publicUrl.replace(/\/$/, "")}/mcp` : null;
-        await this.reply(
-          where,
-          [
-            `🔐 *${esc(member.name)}*님의 JMC 로그인 코드예요 (10분 동안 한 번만 쓸 수 있어요, 본인에게만 보여요):`,
-            `*\`${code}\`*`,
-            url
-              ? `claude.ai나 ChatGPT에서 커넥터 주소 \`${url}\`를 추가하면 열리는 JMC 연결 화면에 이 코드를 넣어 주세요.`
-              : "claude.ai·ChatGPT 커넥터의 JMC 연결 화면에 이 코드를 넣어 주세요. (관리자: 서버에 공개 주소 `server.public_url`이 설정되어야 커넥터를 쓸 수 있어요.)",
-          ].join("\n"),
-        );
+        await this.reply(where, M.token.loginCode(esc(member.name), code, url));
         return;
       }
       const { token, row } = issueToken(this.d.db, member, {
-        label: "Slack에서 발급",
+        label: M.token.label,
         now: this.now(),
       });
-      const until = row.expiresAt ? row.expiresAt.toISOString().slice(0, 10) : "없음";
-      await this.reply(
-        where,
-        [
-          `🔑 *${esc(member.name)}*님의 MCP 토큰이에요. 이 메시지는 본인에게만 보이고 다시 보여드릴 수 없어요.`,
-          `\`${token}\``,
-          `만료: ${until} · 폐기: CLI \`jmc token revoke ${row.id}\``,
-          "Claude/Codex 설정: 원격 MCP 주소에 `Authorization: Bearer <토큰>` 헤더, 또는 `jmc mcp --server <주소> --token <토큰>`",
-        ].join("\n"),
-      );
+      const until = row.expiresAt ? row.expiresAt.toISOString().slice(0, 10) : null;
+      await this.reply(where, M.token.issued(esc(member.name), token, until, row.id));
     });
   }
 
   /** `/jmc connect <team>`: new team → the caller is its first admin; existing team → admins only. */
   private async connect(where: Where, teamName: string): Promise<void> {
-    if (!teamName) return this.reply(where, "팀 이름을 적어 주세요. 예: `/jmc connect 우리팀`");
+    if (!teamName) return this.reply(where, M.command.connectNeedsName);
     const db = this.d.db;
     const current = this.teamOfChannel(where.channel);
     if (current && current.name !== teamName)
-      return this.reply(where, `이 채널은 이미 '${current.name}' 팀에 연결돼 있어요.`);
+      return this.reply(where, M.command.connectAlready(current.name));
 
     const displayName = await this.d.slack.displayName(where.user);
     const existing = findTeam(db, teamName);
@@ -907,12 +871,12 @@ export class SlackService {
       try {
         connectSlackChannel(db, team, where.channel, admin);
       } catch (e) {
-        return this.reply(where, `⚠️ ${(e as Error).message}`);
+        return this.reply(where, M.reply.error((e as Error).message));
       }
       const s = resolveTeamSettings(team.settings);
       await this.d.slack.post({
         channel: where.channel,
-        text: `✅ 이 채널을 '${team.name}' 팀에 연결했어요. 근무일 ${s.lunchTime}에 점심 카드가, ${feedbackTimeOf(s)}에 후기 질문 DM이 가요. 관리자: ${admin.name} · 시각 바꾸기: \`/jmc time\``,
+        text: M.command.connected(team.name, s.lunchTime, feedbackTimeOf(s), admin.name),
       });
     };
 
@@ -923,11 +887,7 @@ export class SlackService {
     }
 
     const known = memberBySlackId(db, existing.id, where.user);
-    const refuse = () =>
-      this.reply(
-        where,
-        `'${existing.name}' 팀의 관리자만 연결할 수 있어요. 관리자라면 CLI에서 \`jmc member add <내 이름> --slack ${where.user}\`로 Slack 계정을 연결한 뒤 다시 실행하세요.`,
-      );
+    const refuse = () => this.reply(where, M.command.connectAdminOnly(existing.name, where.user));
     if (known) return known.role === "admin" ? finish(existing, known) : refuse();
 
     const candidates = teamMembers(db, existing.id, { includeInactive: true }).filter(
@@ -944,7 +904,7 @@ export class SlackService {
     });
     await this.reply(
       where,
-      "JMC에 같은 이름의 팀원이 있어요. 본인인가요?",
+      M.member.linkAsk,
       linkPromptBlocks(
         existing.id,
         candidates.map((m) => ({ id: m.id, name: m.name })),
