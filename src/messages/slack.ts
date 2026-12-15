@@ -16,7 +16,7 @@ export const slack = {
 
   // ── lunch card ──────────────────────────────────────────────────────────────
   card: {
-    header: (date: string) => `🍴식사시간이에요🍴 오늘은 여기 어떤가요?`,
+    header: (_date: string) => `🍴식사시간이에요🍴 오늘은 여기 어떤가요?`,
     pick: "결정",
     picked: "결정됨",
     confirmed: (by: string | null, name: string, inList: boolean) =>

@@ -133,7 +133,8 @@ async function connect() {
 
 async function postCard() {
   await svc.postLunchCard(team);
-  return slack.posts.find((p) => p.text.startsWith("🍚"))!;
+  // the card is the post with pick buttons, whatever its wording
+  return slack.posts.find((p) => FakeSlack.buttons(p.blocks, "jmc_pick_").length > 0)!;
 }
 
 describe("channel connection", () => {
