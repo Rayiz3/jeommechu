@@ -4,8 +4,6 @@ JMC는 팀의 점심 메뉴를 골라 주는 셀프 호스팅 오픈소스 도�
 
 팀 기기 한 대에서 서버로 돌리고, 팀원은 Slack, Claude·ChatGPT 같은 MCP 클라이언트, 터미널(CLI)로 씁니다. 매일 점심 시각에 Slack 채널로 추천 카드를 보내고, 점심 뒤에는 각자에게 후기를 묻습니다. 그렇게 모인 방문 기록과 평가가 다음 추천에 반영됩니다.
 
-설계와 구현 현황은 [docs/DESIGN.md](docs/DESIGN.md)에 있습니다.
-
 ## 할 수 있는 일
 
 - **지점 관리**: 회사 주변 음식점을 카카오 지도에서 한 번에 가져오거나 직접 등록합니다. 이름은 오타나 초성(`ㄱㅂ`)으로 찾아도 됩니다.
@@ -21,11 +19,10 @@ JMC는 팀의 점심 메뉴를 골라 주는 셀프 호스팅 오픈소스 도�
 
 - 현재 버전은 **0.1.0**입니다. 개발 중인 초기 버전이라 설정과 DB 형식이 바뀔 수 있습니다. DB는 실행할 때 자동으로 새 형식으로 옮겨집니다.
 - npm에 배포하지 않습니다. 저장소를 받아 직접 빌드합니다.
-- 바뀐 내용은 [docs/DESIGN.md](docs/DESIGN.md)의 결정 기록(13장)과 구현 현황(14장)에 남깁니다.
 
 ## 설치
 
-JMC는 **항상 켜져 있는 팀 기기 한 대**(사무실 미니 PC, NAS, 라즈베리 파이, 작은 VPS 등)에서 서버로 돌리는 것을 전제로 합니다. 개인 노트북에서 돌리면 노트북이 꺼질 때마다 모두가 쓸 수 없습니다.
+JMC는 **항상 켜져 있는 팀 기기 한 대**(사무실 PC, NAS, 라즈베리 파이, 작은 VPS 등)에서 서버로 돌리는 것을 전제로 합니다. 개인 노트북에서도 실행할 수 있지만, 돌리면 노트북이 꺼질 때마다 모두가 쓸 수 없습니다. Slack이 연결되어 있다면, 노트북에서 서버를 다시 실행할 때 곧바로 연결됩니다.
 
 ### 요구 사항
 
@@ -46,14 +43,13 @@ API 키와 토큰은 저장소나 설정 예시에 넣지 않습니다. `jmc con
 ```bash
 git clone <저장소 주소> jmc && cd jmc
 cp .env.example .env                                        # 키를 파일로 넣을 때만. 아래 config set으로 저장해도 됩니다
-docker compose run --rm jmc init --team 우리팀 --user 홍길동
-docker compose run --rm jmc config set slack.bot_token      # 입력을 숨겨서 묻습니다
-docker compose run --rm jmc config set slack.app_token
+docker compose run --rm jmc init                            # 첫 설정 (아래 '첫 설정' 참고)
 docker compose up -d --build
 docker compose logs -f
 ```
 
 - 데이터(DB, 설정, 저장한 키)는 Docker 볼륨 `jmc-data`에 있습니다.
+- 컨테이너를 내릴 때는 `docker compose down`을 씁니다. **`-v`를 붙이면 볼륨까지 지워져 팀 데이터가 모두 사라집니다.**
 - 서버가 떠 있을 때 명령은 `docker compose exec jmc jmc <명령>`으로 실행합니다.
 - MCP 포트는 기본으로 이 기기(`127.0.0.1:8787`)에만 열립니다. 사내망에서 바로 붙으려면 [compose.yaml](compose.yaml)의 포트를 `"8787:8787"`로 바꾸고, 사무실 밖에서 쓰려면 HTTPS 터널이나 리버스 프록시 뒤에 둡니다.
 - 호스트에서 도는 Ollama를 쓰려면 `.env`에 `OLLAMA_HOST=http://host.docker.internal:11434`를 넣습니다.
@@ -68,9 +64,7 @@ Node.js만 있으면 됩니다.
 git clone <저장소 주소> jmc && cd jmc
 corepack pnpm install
 corepack pnpm build
-node dist/cli.mjs init --team 우리팀 --user 홍길동
-node dist/cli.mjs config set slack.bot_token
-node dist/cli.mjs config set slack.app_token
+node dist/cli.mjs init        # 첫 설정 (아래 '첫 설정' 참고)
 node dist/cli.mjs serve --mcp-http
 ```
 
@@ -121,15 +115,13 @@ macOS는 launchd로 등록합니다(검증하지 않은 예시). `~/Library/Laun
 
 ### 터미널 방식 (Windows)
 
-PowerShell에서 실행합니다. 설치와 첫 설정은 Linux와 같습니다.
+PowerShell에서 실행합니다.
 
 ```powershell
 git clone <저장소 주소> C:\jmc; cd C:\jmc
 corepack pnpm install
 corepack pnpm build
-node dist/cli.mjs init --team 우리팀 --user 홍길동
-node dist/cli.mjs config set slack.bot_token
-node dist/cli.mjs config set slack.app_token
+node dist/cli.mjs init        # 첫 설정 (아래 '첫 설정' 참고)
 node dist/cli.mjs serve --mcp-http
 ```
 
@@ -153,17 +145,144 @@ Start-ScheduledTask -TaskName JMC
 - `.env`를 쓰지 않으면 `--env …` 부분을 뺍니다(키는 `config set`으로 저장).
 - PC에 로그온해 있어야 돌아갑니다. 로그온 없이 돌리려면 작업 스케줄러에서 "사용자의 로그온 여부에 관계없이 실행"을 고릅니다(관리자 권한과 Windows 암호 필요). 이때는 OS 키체인을 쓰지 못할 수 있으므로 `.env`에 키를 두고 `JMC_SECRET_STORE=file`도 함께 넣습니다.
 
-### 설치 확인과 첫 지점
+## 첫 설정
+
+설치한 뒤에는 `jmc init`으로 팀과 키를 정하고, 팀 위치와 지점을 넣으면 추천을 받을 수 있습니다.
+
+이 문서의 `jmc`는 설치 방식에 따라 바꿔 읽습니다.
+
+| 설치 방식 | 서버를 켜기 전 | 서버가 떠 있을 때 |
+| --- | --- | --- |
+| Docker | `docker compose run --rm jmc <명령>` | `docker compose exec jmc jmc <명령>` |
+| 터미널 | `node dist/cli.mjs <명령>` | `node dist/cli.mjs <명령>` |
+
+### jmc init
+
+`jmc init`을 옵션 없이 실행하면 필요한 것을 차례로 묻습니다. 설정이 없는 PC에서 `jmc`만 실행해도 같은 질문이 시작됩니다. 언제든 Ctrl+C로 멈출 수 있습니다.
 
 ```bash
-jmc doctor                                       # 설정, DB, Slack·LLM·카카오 연결 상태 점검
-jmc location set "서울 강남구 테헤란로 123"         # 팀 위치 (카카오 키 필요. 없으면 --lat/--lng)
-jmc place import --radius 700 --dry-run          # 주변 음식점 미리 보기 (카카오 키 필요)
-jmc place add --name 할매국밥 --genre korean --distance-m 150 --price-max 10000
-jmc rec                                          # 추천 받아 보기
+jmc init
 ```
 
-이 문서의 `jmc`는 설치 방식에 따라 `node dist/cli.mjs`(터미널) 또는 `docker compose exec jmc jmc`(Docker)로 바꿔 읽습니다.
+먼저 JMC를 어떻게 쓸지 고릅니다.
+
+| 선택 | 언제 고르나 | 하는 일 |
+| --- | --- | --- |
+| 팀 서버에 연결 | 서버는 이미 있고, 팀원 PC에서 쓸 때 | 서버 주소와 개인 토큰을 받아 연결을 확인하고 저장합니다. 토큰은 Slack `/jmc token`으로 받습니다 ([원격 모드](#팀원-pc에서-cli-쓰기-원격-모드) 참고) |
+| 이 PC를 팀 서버로 | 서버 기기를 처음 설정할 때 | 팀 DB를 이 PC에 만들고 Slack 봇과 원격 MCP까지 설정합니다 |
+| 혼자 써 보기 | 시험 삼아 써 볼 때 | 이 PC에 DB를 만들고 CLI와 MCP로만 씁니다 |
+
+"이 PC를 팀 서버로"와 "혼자 써 보기"는 아래 순서로 묻습니다. 비워 둔 항목은 나중에 `jmc config set`이나 해당 명령으로 정할 수 있습니다.
+
+1. **팀 이름**(기본 `우리팀`)과 **내 이름**: 새 팀이면 내가 첫 관리자가 됩니다. 이미 있는 팀 이름을 넣으면 그 팀에 일반 멤버로 들어갑니다.
+2. **팀 시간대**(기본 `Asia/Seoul`): 점심 카드와 후기 질문 시각의 기준입니다.
+3. **LLM**: 쓰지 않음, Anthropic, OpenAI, Ollama 중에서 고릅니다. Anthropic·OpenAI는 API 키를, Ollama는 주소를 묻고, 이어서 모델 이름을 묻습니다(기본값 그대로 써도 됩니다). 쓰지 않으면 Slack에서 버튼과 짧은 답장만 이해합니다.
+4. **카카오 REST API 키**: 주소로 팀 위치를 찾고 지도에서 지점을 가져올 때 씁니다.
+5. **팀 위치 주소**: 카카오 키가 있으면 주소를 좌표로 바꿔 저장합니다.
+6. **Slack 봇 연결** ("이 PC를 팀 서버로"만): 설정이 채워진 Slack 앱 만들기 링크를 보여 주고 브라우저로 열지 묻습니다. 앱을 만든 뒤 봇 토큰(`xoxb-…`)과 앱 토큰(`xapp-…`)을 넣습니다. 자세한 순서는 [Slack 연동 방법](#연동-방법)에 있습니다.
+7. **외부 접속 주소** ("이 PC를 팀 서버로"만): claude.ai·ChatGPT 커넥터를 쓸 때의 https 주소입니다. 쓰지 않으면 비워 둡니다.
+
+- API 키와 토큰은 입력이 화면에 보이지 않고, OS 키체인(Docker에서는 `/data/secrets.json`)에 저장됩니다.
+- `.env`나 환경변수에 같은 키가 있으면 그 값이 우선합니다. 마법사에서 넣은 값이 적용되지 않으면 `.env`를 확인합니다.
+- Docker에서는 브라우저를 열 수 없으므로 화면의 링크를 복사해 엽니다.
+
+**묻지 않고 설정하기**: 스크립트나 터미널이 없는 환경에서는 옵션으로 팀과 첫 관리자만 만들고, 키는 따로 저장합니다.
+
+```bash
+jmc init --team 우리팀 --user 홍길동          # --timezone, --db로 시간대와 DB 경로도 정할 수 있습니다
+jmc config set slack.bot_token               # 값을 비워 두면 숨겨서 묻습니다
+jmc config set slack.app_token
+jmc config set kakao.api_key
+```
+
+### 설정 확인
+
+```bash
+jmc doctor
+```
+
+설정 파일, DB, 팀과 멤버 수, 팀 위치, 지점 수, 카카오 키, Slack 토큰, LLM, 외부 접속 주소, 비밀 값 저장소를 차례로 점검합니다. 문제가 있는 항목은 ⚠️로 표시하고, Slack 토큰이나 외부 접속 주소처럼 설정 방법이 정해진 항목은 해야 할 명령도 함께 보여 줍니다.
+
+### 팀 위치
+
+팀 위치는 지점까지의 거리를 재는 기준이자, 주변 음식점을 가져올 때의 중심입니다. `jmc init`에서 정하지 않았다면 여기서 정합니다(관리자).
+
+```bash
+jmc location set "서울 강남구 테헤란로 123"     # 카카오 키 필요
+jmc location set --lat 37.5 --lng 127.03       # 좌표로 직접 (카카오 키 없이)
+jmc location show
+```
+
+### 지점 등록
+
+추천은 팀의 지점 풀에서 고릅니다. 아래 방법을 섞어 써도 됩니다. 같은 지점이 두 번 들어가지 않도록 이름이 비슷하면 알려 줍니다.
+
+**주변 음식점 한 번에 가져오기** (카카오 키와 팀 위치 필요)
+
+```bash
+jmc place import --radius 500 --dry-run    # 미리 보기: 몇 곳인지와 앞쪽 30곳
+jmc place import --radius 500              # 실제로 가져오기 (확인을 묻습니다. --yes로 생략)
+```
+
+- 반경은 100~3000m이고, 생략하면 700m입니다.
+- 이미 가져온 지점은 건너뛰므로 반경을 넓혀 다시 실행해도 됩니다.
+- 반경을 줄여 다시 실행해도 이미 있는 먼 지점은 지워지지 않습니다. 추천에서만 빼려면 아래 `max_distance`를 정합니다.
+- 잘못 가져왔다면 `jmc undo`로 한 번에 되돌립니다.
+
+**지도에서 한 곳 골라 추가하기**
+
+```bash
+jmc place add --from-map "할매국밥"        # 검색 결과가 여러 곳이면 번호로 고릅니다
+```
+
+**직접 입력하기** (지도에 없는 곳)
+
+```bash
+jmc place add --name 할매국밥 --genre korean --distance-m 150 --price-max 10000
+```
+
+장르는 `korean`(한식), `chinese`(중식), `japanese`(일식), `western`(양식), `asian`(아시안), `snack`(분식), `fastfood`(패스트푸드), `chicken`(치킨), `meat`(고기), `seafood`(해산물), `buffet`(뷔페), `bar`(술집), `cafe`(카페), `other`(기타) 중 하나입니다.
+
+**파일에서 불러오기**: 다른 서버에서 내보낸 CSV·JSON은 `jmc place load <파일>`로 넣습니다([백업과 복원](#백업과-복원) 참고).
+
+**정리하기**
+
+- `jmc place list`로 목록을 보고, `jmc place edit <지점>`으로 가격·거리 등을 고칩니다.
+- 가지 않을 곳은 `jmc place remove <지점>`으로 풀에서 뺍니다. 기록은 남고 `jmc place restore`로 되살릴 수 있습니다.
+- 가져온 범위와 추천하는 범위는 다릅니다. 멀리까지 가져온 뒤 추천은 가까운 곳만 받으려면 `jmc settings set max_distance 300 --scope team`처럼 최대 거리를 정합니다.
+
+### 점심·후기 시각
+
+서버는 근무일마다 정해진 시각에 Slack 채널로 점심 카드를 보내고, 점심 뒤에는 팀원에게 DM으로 후기를 묻습니다. 팀 설정이라 관리자만 바꿀 수 있습니다.
+
+**점심 카드 시각** (기본 12:00)
+
+```bash
+jmc settings set lunch_time 11:30 --scope team
+```
+
+**후기 질문 시각**: 둘 중 한 방식을 씁니다.
+
+```bash
+jmc settings set feedback_delay_minutes 120 --scope team   # 점심 뒤 몇 분 후 (기본 90분, 10~720분)
+jmc settings set feedback_time 13:30 --scope team          # 정해진 시각
+```
+
+- 팀 설정을 바꿀 때는 확인을 묻습니다. 바로 바꾸려면 `--yes`를 붙입니다.
+- `feedback_time`을 정하면 그 시각이 우선합니다. 다시 "몇 분 후" 방식으로 돌리려면 `jmc settings set feedback_time null --scope team`을 실행합니다.
+- 후기 질문 시각은 점심 시각보다 뒤여야 하고 자정을 넘을 수 없습니다. 어긋나면 저장하지 않고 오류를 보여 줍니다.
+- 알림이 가는 요일은 `jmc settings set workdays mon-fri --scope team`으로 정합니다(기본 월~금). 한국 공휴일은 건너뜁니다.
+- `jmc settings show`로 지금 값을 확인합니다. Slack에서는 `/jmc time 11:30`, `/jmc time 후기 13:30`, `/jmc time 후기 2시간 뒤`로도 바꿀 수 있습니다.
+
+### 추천 받아 보기
+
+```bash
+jmc rec                        # 즉석 추천 (오늘 카드는 바꾸지 않습니다)
+jmc today open                 # 오늘의 추천 카드 만들기
+jmc explain <지점>             # 그 지점이 뽑힐 확률과 점수 요소
+```
+
+서버를 켜 두면 근무일 점심 시각에 Slack 채널로 카드가 자동으로 갑니다([점심·후기 시각](#점심후기-시각) 참고).
 
 ### 키와 설정
 
@@ -189,6 +308,8 @@ jmc today
 - 토큰 주인으로 실행되며 `--as`, `--team`은 쓸 수 없습니다.
 - DB를 직접 다루는 명령(아래 목록의 "서버 기기" 표시)은 서버 기기에서만 됩니다.
 
+## 운영
+
 ### 백업과 복원
 
 ```bash
@@ -197,6 +318,8 @@ jmc restore <백업 파일>                # 서버를 먼저 멈춥니다. 지�
 jmc place export --output places.csv   # 엑셀에서 열 수 있는 CSV (--format json도 가능)
 jmc place load places.csv --dry-run    # 다른 팀이나 새 서버로 옮길 때. 같은 이름은 건너뜁니다
 ```
+
+`jmc place load`는 500곳씩 나눠 넣습니다. `jmc undo` 한 번에 한 묶음씩 되돌아가므로, 500곳이 넘는 파일은 여러 번 실행합니다.
 
 Docker에서는 `docker compose exec jmc jmc backup`으로 백업하면 `jmc-data` 볼륨의 `/data/backups/`에 남습니다.
 
@@ -345,6 +468,7 @@ Slack(자연어), MCP, CLI가 모두 같은 도구를 씁니다. `jmc tools --js
 | `get_place` | 지점 상세: 속성, 평점, 방문 기록, 쿨타임 | |
 | `search_map` | 카카오 지도에서 음식점 검색 | 카카오 키 필요 |
 | `add_place` | 지점 추가 (직접 입력 또는 지도 검색 결과) | |
+| `add_places` | 지점 여러 곳을 한 번에 추가 (이미 있는 곳은 건너뜀) | |
 | `import_places` | 팀 위치 주변 음식점을 지도에서 일괄 추가 | 카카오 키 필요 |
 | `update_place` | 지점 속성 수정 | |
 | `remove_place` | 풀에서 제거 (기록은 남고 복원 가능) | 확인 필요 |
