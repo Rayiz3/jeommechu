@@ -1,4 +1,5 @@
-import type { Team } from "../store/schema";
+import { activePlaces, rankPlaces } from "../services/places";
+import type { Place, Team } from "../store/schema";
 import type { ToolContext, ToolRegistry } from "../tools";
 
 /**
@@ -10,6 +11,8 @@ export async function buildLlmContext(
   ctx: ToolContext,
   team: Team,
   text: string,
+  /** What the caller already read for this message. */
+  known: { today?: any; places?: Place[] } = {},
 ): Promise<string> {
   const read = async (name: string, input: unknown): Promise<any> => {
     try {
@@ -19,7 +22,7 @@ export async function buildLlmContext(
       return null;
     }
   };
-  const t = await read("get_today", {});
+  const t = known.today ?? (await read("get_today", {}));
   const lines = [`오늘: ${t?.date ?? ""} (${team.timezone})`, `보낸 사람: ${ctx.actor.name}`];
   if (t?.candidates?.length)
     lines.push(
@@ -36,10 +39,9 @@ export async function buildLlmContext(
     );
   const words = [...new Set(text.split(/[\s,.!?~]+/).filter((w) => w.length >= 2))].slice(0, 6);
   const hits = new Map<string, string>();
-  for (const w of words) {
-    const found = (await read("search_places", { query: w, limit: 5 })) ?? [];
-    for (const h of found) if (h.match >= 55) hits.set(h.id, h.name);
-  }
+  const pool = words.length ? (known.places ?? activePlaces(ctx.db, team.id)) : [];
+  for (const w of words)
+    for (const h of rankPlaces(pool, w, 5)) if (h.score >= 55) hits.set(h.place.id, h.place.name);
   if (hits.size)
     lines.push(
       `메시지와 비슷한 지점: ${[...hits]

@@ -75,6 +75,11 @@ export function searchPlaces(
   const rows = opts.includeRemoved
     ? db.select().from(places).where(eq(places.teamId, teamId)).all()
     : activePlaces(db, teamId);
+  return rankPlaces(rows, query, opts.limit);
+}
+
+/** The same search over places already read, for several queries in a row. */
+export function rankPlaces(rows: Place[], query: string, limit = 10): SearchHit[] {
   const hits: SearchHit[] = [];
   for (const place of rows) {
     if (place.id === query) {
@@ -89,7 +94,7 @@ export function searchPlaces(
     if (score > 0) hits.push({ place, score });
   }
   hits.sort((a, b) => b.score - a.score || a.place.name.localeCompare(b.place.name));
-  return hits.slice(0, opts.limit ?? 10);
+  return hits.slice(0, limit);
 }
 
 export function placesByIds(db: DB, ids: string[]): Map<string, Place> {

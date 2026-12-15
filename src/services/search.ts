@@ -1,6 +1,7 @@
 import { disassemble, getChoseong } from "es-hangul";
 
-function normalize(s: string): string {
+/** Names that differ only in case or spaces are the same place. */
+export function nameKey(s: string): string {
   return s.toLowerCase().replace(/\s+/g, "");
 }
 
@@ -26,8 +27,8 @@ const CHOSEONG_ONLY = /^[ㄱ-ㅎ]+$/;
  * Handles substrings, initial consonants ("ㄱㅂ" for 국밥) and small typos ("국빱").
  */
 export function matchScore(query: string, name: string): number {
-  const q = normalize(query);
-  const n = normalize(name);
+  const q = nameKey(query);
+  const n = nameKey(name);
   if (!q) return 0;
   if (q === n) return 100;
   if (n.startsWith(q)) return 85;

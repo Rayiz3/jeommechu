@@ -1,4 +1,4 @@
-import { cleanSchema, type LlmBackend } from "./backend";
+import { cleanSchema, type LlmBackend, type ToolSpec } from "./backend";
 import type { Llm } from "./provider";
 import type { ToolCall } from "./rules";
 
@@ -9,12 +9,6 @@ import type { ToolCall } from "./rules";
  * - two stages: route to at most 3 tools, then fill each tool's schema with constrained JSON
  *   (small local models do much better with one small schema at a time)
  */
-
-export interface ToolSchema {
-  name: string;
-  description: string;
-  inputSchema: unknown;
-}
 
 export interface ParseResult {
   calls: ToolCall[];
@@ -46,7 +40,7 @@ const userPrompt = (context: string, text: string) => `[맥락]\n${context}\n\n[
 
 export async function parseOneStage(
   backend: LlmBackend,
-  o: { text: string; context: string; tools: ToolSchema[]; signal?: AbortSignal },
+  o: { text: string; context: string; tools: ToolSpec[]; signal?: AbortSignal },
 ): Promise<ParseResult> {
   const r = await backend.toolCall({
     system: SYSTEM_ONE_STAGE,
@@ -59,7 +53,7 @@ export async function parseOneStage(
 
 export async function parseTwoStage(
   backend: LlmBackend,
-  o: { text: string; context: string; tools: ToolSchema[]; signal?: AbortSignal },
+  o: { text: string; context: string; tools: ToolSpec[]; signal?: AbortSignal },
 ): Promise<ParseResult> {
   const names = o.tools.map((t) => t.name);
   const route = (await backend.json({
@@ -103,7 +97,7 @@ export async function parseTwoStage(
 
 export function parseWithLlm(
   llm: Llm,
-  o: { text: string; context: string; tools: ToolSchema[]; signal?: AbortSignal },
+  o: { text: string; context: string; tools: ToolSpec[]; signal?: AbortSignal },
 ): Promise<ParseResult> {
   return llm.twoStage ? parseTwoStage(llm.backend, o) : parseOneStage(llm.backend, o);
 }
@@ -135,7 +129,7 @@ export const CONTEXT_TOOLS: Record<"card" | "dm" | "mention", string[] | "all"> 
   mention: "all",
 };
 
-export function toolsFor(context: keyof typeof CONTEXT_TOOLS, all: ToolSchema[]): ToolSchema[] {
+export function toolsFor(context: keyof typeof CONTEXT_TOOLS, all: ToolSpec[]): ToolSpec[] {
   const allow = CONTEXT_TOOLS[context];
   return all.filter((t) => t.name !== "confirm" && (allow === "all" || allow.includes(t.name)));
 }

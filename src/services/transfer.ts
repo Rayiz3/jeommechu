@@ -17,7 +17,7 @@ import {
 
 /**
  * Moving data in and out (DESIGN.md 9.2): place lists as CSV/JSON, and whole-database backups.
- * These run on the server machine; loading places goes through `add_place` so it is logged.
+ * These run on the server machine; loading places goes through `add_places` so it is logged.
  */
 
 // ── place export / load ──────────────────────────────────────────────────────
@@ -150,7 +150,7 @@ export interface LoadItem {
   removed: boolean;
 }
 
-/** Turns file records into add_place inputs, checking what can be checked before calling it. */
+/** Turns file records into add_places inputs, checking what can be checked before calling it. */
 export function loadItems(records: Record<string, unknown>[]): LoadItem[] {
   return records.map((r, i) => {
     // accept both export columns and list_places/placeView keys

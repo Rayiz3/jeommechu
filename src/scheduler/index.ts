@@ -2,49 +2,14 @@ import { Cron } from "croner";
 import Holidays from "date-holidays";
 import { isNotNull } from "drizzle-orm";
 import type { DateStr } from "../core";
-import {
-  feedbackTimeOf,
-  resolveTeamSettings,
-  type TeamSettings,
-  type WEEKDAYS,
-} from "../domain/settings";
+import { type Clock, localClock } from "../domain/clock";
+import { feedbackTimeOf, resolveTeamSettings, type TeamSettings } from "../domain/settings";
 import type { Log } from "../logger";
 import { getSession } from "../services/recommendation";
 import type { DB } from "../store/db";
 import { type Team, teams } from "../store/schema";
 
 /** Per-team lunch and feedback jobs (DESIGN.md 10, 11.3). A one-minute tick, so missed runs recover. */
-
-export type Weekday = (typeof WEEKDAYS)[number];
-
-export interface Clock {
-  date: DateStr;
-  /** HH:MM, 24h. */
-  time: string;
-  weekday: Weekday;
-}
-
-export function localClock(timezone: string, now: Date): Clock {
-  const parts = Object.fromEntries(
-    new Intl.DateTimeFormat("en-US", {
-      timeZone: timezone,
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      weekday: "short",
-      hourCycle: "h23",
-    })
-      .formatToParts(now)
-      .map((p) => [p.type, p.value]),
-  );
-  return {
-    date: `${parts.year}-${parts.month}-${parts.day}` as DateStr,
-    time: `${parts.hour}:${parts.minute}`,
-    weekday: String(parts.weekday).toLowerCase().slice(0, 3) as Weekday,
-  };
-}
 
 export type Job = "lunch" | "feedback";
 

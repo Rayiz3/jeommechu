@@ -231,7 +231,7 @@ async function main(): Promise<void> {
       }),
     ) || "500",
   );
-  s.start(`반경 ${radius}m 음식점 조회 중 (넓으면 격자로 나눠 여러 번 호출해요)`);
+  s.start(`반경 ${radius}m 음식점 조회 중 (많은 곳은 나눠서 여러 번 호출해요)`);
   const dry = jmcJson<{ fetched: number; toAdd: number; skippedExisting: number }>([
     "place",
     "import",

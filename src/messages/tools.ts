@@ -131,6 +131,16 @@ export const toolResults: Record<string, (r: Any) => string> = {
       .join("\n");
   },
   add_place: (r) => `➕ 추가했어요: ${placeLine(r)}  (${r.id})`,
+  add_places: (r) =>
+    [
+      r.dryRun
+        ? `🔎 미리보기: 새로 추가될 곳 ${r.added}곳 (이미 있음 ${r.skipped.length})`
+        : `📥 ${r.added}곳을 추가했어요 (이미 있음 ${r.skipped.length})`,
+      ...r.skipped.slice(0, 30).map((name: string) => `  - 건너뜀: ${name}`),
+      r.skipped.length > 30 ? `  … 외 ${r.skipped.length - 30}곳` : "",
+    ]
+      .filter(Boolean)
+      .join("\n"),
   import_places: (r) =>
     [
       r.dryRun
@@ -278,6 +288,7 @@ export const summaries = {
   fallback: (tool: string) => `${tool} 실행`,
   setRole: (member: string, role: string) => `${member}의 역할을 ${role}(으)로 바꿔요`,
   removeMember: (member: string) => `${member}을(를) 팀에서 빼요 (기록이 있으면 비활성으로 남겨요)`,
+  addPlaces: (n: number) => `지점 ${n}곳을 한꺼번에 풀에 추가할게요. 이미 있는 곳은 건너뛰어요.`,
   importPlaces: (radius: number) =>
     `팀 위치 반경 ${radius}m의 음식점을 지도에서 가져와 풀에 추가해요.`,
   removePlace: (place: string, reason?: string | null) =>

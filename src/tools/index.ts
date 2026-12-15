@@ -14,6 +14,7 @@ import {
   setMemberRoleTool,
 } from "./defs/members";
 import {
+  addPlacesTool,
   addPlaceTool,
   getPlaceTool,
   importPlacesTool,
@@ -64,6 +65,7 @@ export function createRegistry(): ToolRegistry {
     declineFeedbackTool,
     // place management
     addPlaceTool,
+    addPlacesTool,
     importPlacesTool,
     updatePlaceTool,
     removePlaceTool,

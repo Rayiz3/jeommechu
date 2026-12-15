@@ -444,5 +444,15 @@ describe("answers to the feedback question, with an LLM", () => {
       rating: 2,
       note: "줄 서느라 힘들었어요",
     });
+
+    // a bare rating is saved as it is: the mock LLM would have said 2
+    await later.onDirectMessage({ channel: "D_U_MINSU", user: "U_MINSU" }, "★★★★");
+    expect(
+      db
+        .select()
+        .from(feedback)
+        .all()
+        .map((f) => f.rating),
+    ).toEqual([2, 4]);
   });
 });

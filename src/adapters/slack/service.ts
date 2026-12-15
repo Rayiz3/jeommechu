@@ -10,12 +10,13 @@ import {
   type TeamSettings,
   teamSettingsSchema,
 } from "../../domain/settings";
-import { buildLlmContext, type Llm, parseWithLlm, type ToolSchema, toolsFor } from "../../llm";
+import { buildLlmContext, type Llm, parseWithLlm, type ToolSpec, toolsFor } from "../../llm";
 import {
   DECLINE_FEEDBACK,
   feedbackFromText,
   parseByRules,
   parseTimeCommand,
+  ratingOnly,
   stripSlackMarkup,
   type TextContext,
   type ToolCall,
@@ -42,7 +43,7 @@ import {
   teamMembers,
 } from "../../services/members";
 import { createLoginCode } from "../../services/oauth";
-import { placesByIds } from "../../services/places";
+import { activePlaces, placesByIds, rankPlaces } from "../../services/places";
 import {
   getSession,
   latestCardSession,
@@ -52,7 +53,7 @@ import {
 } from "../../services/recommendation";
 import { issueToken } from "../../services/tokens";
 import type { DB } from "../../store/db";
-import { type Member, members, type Team, teams } from "../../store/schema";
+import { type Member, members, type Place, type Team, teams } from "../../store/schema";
 import { type Actor, type ToolContext, ToolError, type ToolRegistry } from "../../tools";
 import { formatResult, scheduleLine } from "../format";
 import {
@@ -140,7 +141,7 @@ export const HELP = M.help;
 
 export class SlackService {
   private pending = new Map<string, { run: (actor: Actor) => Promise<void>; expires: number }>();
-  private toolSchemas: ToolSchema[];
+  private toolSchemas: ToolSpec[];
 
   readonly dispose: () => void;
 
@@ -240,7 +241,7 @@ export class SlackService {
       if (r.reactivated) this.log(`[slack] ${team.name}: ${r.member.name} 복귀`);
       return fn(actorOf(r.member));
     }
-    this.pending.set(`${team.id}:${where.user}`, { run: fn, expires: Date.now() + LINK_TTL_MS });
+    this.keepPending(`${team.id}:${where.user}`, fn);
     await this.reply(
       { ...where, ephemeral: true },
       M.member.linkAsk,
@@ -249,6 +250,13 @@ export class SlackService {
         r.candidates.map((m) => ({ id: m.id, name: m.name })),
       ),
     );
+  }
+
+  /** Holds an action until the user answers the link question. Unanswered ones expire. */
+  private keepPending(key: string, run: (actor: Actor) => Promise<void>): void {
+    const now = Date.now();
+    for (const [k, p] of this.pending) if (p.expires <= now) this.pending.delete(k);
+    this.pending.set(key, { run, expires: now + LINK_TTL_MS });
   }
 
   async onLinkAnswer(where: Where, value: string, yes: boolean): Promise<void> {
@@ -431,12 +439,18 @@ export class SlackService {
         "dm",
       );
 
+    const pool = this.placePool(team);
+    // "4점" or "★★★★" about a known place: nothing to look up or interpret
+    const simple = ask.placeId ? ratingOnly(text) : null;
     // a short reply naming a place: where they actually went (then the rating form follows)
-    const named = await parseByRules(text, {
-      context: "dm",
-      candidates: [],
-      findPlaces: (q) => this.findPlaces(actor, q),
-    });
+    const named =
+      simple === null
+        ? await parseByRules(text, {
+            context: "dm",
+            candidates: [],
+            findPlaces: (q) => this.findPlaces(pool(), q),
+          })
+        : null;
     if (named) {
       for (const call of named)
         await this.execCall(
@@ -466,13 +480,13 @@ export class SlackService {
     }
 
     const note = text.slice(0, 500);
-    if (this.d.llm) {
+    if (this.d.llm && simple === null) {
       try {
         const place = placesByIds(this.d.db, [ask.placeId]).get(ask.placeId);
         const context = [
           `이 메시지는 ${ask.date} 점심(${place?.name ?? ""}, place_id=${ask.placeId}) 후기 질문에 대한 답장이에요.`,
           "후기라면 submit_feedback(place_id, date, rating?, aspects?)으로, 안 먹었다면 decline_feedback(date)로 바꾸세요.",
-          await buildLlmContext(this.d.registry, this.ctx(actor), team, text),
+          await buildLlmContext(this.d.registry, this.ctx(actor), team, text, { places: pool() }),
         ].join("\n");
         const parsed = await parseWithLlm(this.d.llm, {
           text,
@@ -496,7 +510,7 @@ export class SlackService {
       }
     }
     // without an LLM (or when it found nothing): the reply itself is the review
-    const { rating, tags } = feedbackFromText(text);
+    const { rating = simple, tags } = feedbackFromText(text);
     const aspects = tags.map(tagToAspect).filter((a) => a !== null);
     await this.execCall(
       team,
@@ -517,11 +531,21 @@ export class SlackService {
     );
   }
 
-  private findPlaces(actor: Actor, query: string) {
-    return this.d.registry
-      .invoke("search_places", { query, limit: 5 }, this.ctx(actor))
-      .then((r) => (r.status === "ok" ? (r.result as any[]) : []))
-      .catch(() => []);
+  /** The team's places, read at most once while handling one message. */
+  private placePool(team: Team): () => Place[] {
+    let pool: Place[] | null = null;
+    return () => {
+      pool ??= activePlaces(this.d.db, team.id);
+      return pool;
+    };
+  }
+
+  private findPlaces(pool: Place[], query: string) {
+    return rankPlaces(pool, query, 5).map((h) => ({
+      id: h.place.id,
+      name: h.place.name,
+      match: h.score,
+    }));
   }
 
   async handleText(
@@ -541,18 +565,22 @@ export class SlackService {
       name: c.place.name,
     }));
 
+    const pool = this.placePool(team);
     // rules first: instant and need no LLM
     let calls: ToolCall[] | null = await parseByRules(text, {
       context,
       candidates,
-      findPlaces: (q) => this.findPlaces(actor, q),
+      findPlaces: (q) => this.findPlaces(pool(), q),
     });
 
     if (!calls && this.d.llm) {
       try {
         const parsed = await parseWithLlm(this.d.llm, {
           text,
-          context: await buildLlmContext(this.d.registry, this.ctx(actor), team, text),
+          context: await buildLlmContext(this.d.registry, this.ctx(actor), team, text, {
+            today: t,
+            places: pool(),
+          }),
           tools: toolsFor(context, this.toolSchemas),
         });
         if (parsed.calls.length === 0)
@@ -894,13 +922,10 @@ export class SlackService {
       (m) => m.slackUserId === null && sameName(m.name, displayName),
     );
     if (candidates.length === 0) return refuse();
-    this.pending.set(`${existing.id}:${where.user}`, {
-      expires: Date.now() + LINK_TTL_MS,
-      run: async (actor) => {
-        const m = memberBySlackId(db, existing.id, where.user);
-        if (!m || actor.role !== "admin") return refuse();
-        await finish(existing, m);
-      },
+    this.keepPending(`${existing.id}:${where.user}`, async (actor) => {
+      const m = memberBySlackId(db, existing.id, where.user);
+      if (!m || actor.role !== "admin") return refuse();
+      await finish(existing, m);
     });
     await this.reply(
       where,

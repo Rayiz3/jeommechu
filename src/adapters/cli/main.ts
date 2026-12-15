@@ -3,6 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { Command, Option } from "commander";
 import { desc, eq } from "drizzle-orm";
+import { z } from "zod";
 import { configPath, isLocal, jmcHome, type LocalConfig, loadConfig } from "../../config";
 import { type AlgoParams, type CorePlace, DEFAULT_PARAMS, todayIn } from "../../core";
 import { TAGS, tagToAspect } from "../../domain/aspects";
@@ -12,7 +13,6 @@ import { buildLlmContext, createLlm, detectLlm, parseWithLlm, toolsFor } from ".
 import { createLogger, logTo } from "../../logger";
 import { cli as T } from "../../messages/cli";
 import { common } from "../../messages/common";
-import { errors as E } from "../../messages/errors";
 import { KakaoMapProvider } from "../../providers/map/kakao";
 import { startScheduler } from "../../scheduler";
 import {
@@ -26,6 +26,7 @@ import {
 import { insertMember, teamMembers } from "../../services/members";
 import { createLoginCode } from "../../services/oauth";
 import { buildScoreInput } from "../../services/recommendation";
+import { nameKey } from "../../services/search";
 import { issueToken, listTokens, revokeToken } from "../../services/tokens";
 import {
   backupDb,
@@ -51,6 +52,7 @@ import {
 import { closeDb, type DB, openDb } from "../../store/db";
 import { events, places, type Team } from "../../store/schema";
 import { createRegistry, type InvokeResult, type ToolContext, ToolError } from "../../tools";
+import { addPlaceInput } from "../../tools/defs/places";
 import { formatResult, table } from "../format";
 import { parsePublicUrl, startMcpHttp } from "../mcp/http";
 import { parseRedirectHosts } from "../mcp/oauth";
@@ -1079,6 +1081,9 @@ place
       console.log(T.place.exported(rows.length, opts.output));
     },
   );
+/** The most places `add_places` takes at once. */
+const LOAD_BATCH = 500;
+
 place
   .command("load <file>")
   .description(T.help.placeLoad)
@@ -1091,41 +1096,38 @@ place
     } catch (e) {
       throw new CliError(T.place.fileUnreadable((e as Error).message));
     }
-    const listed = await rt.invoke("list_places", { limit: 500 });
-    const existing = new Set(
-      (listed.status === "ok" ? (listed.result as { places: { name: string }[] }).places : []).map(
-        (p) => p.name.replace(/\s+/g, "").toLowerCase(),
-      ),
-    );
     let added = 0;
     const skipped: string[] = [];
     const failed: string[] = [];
+    const valid: Record<string, unknown>[] = [];
+    const seen = new Set<string>();
     for (const it of items) {
-      if (it.error) {
-        failed.push(T.place.loadLineError(it.line, it.name, it.error));
-        continue;
-      }
-      if (it.removed) {
+      if (it.removed && !it.error) {
         skipped.push(T.place.loadRemoved(it.name));
         continue;
       }
-      if (existing.has(it.name.replace(/\s+/g, "").toLowerCase())) {
-        skipped.push(T.place.loadExists(it.name));
-        continue;
+      // check each row here, so one bad row does not reject the file
+      const parsed = it.input ? addPlaceInput.safeParse(it.input) : null;
+      const error = it.error ?? (parsed?.error && z.prettifyError(parsed.error));
+      if (error) failed.push(T.place.loadLineError(it.line, it.name, error));
+      else if (seen.has(nameKey(it.name))) skipped.push(T.place.loadExists(it.name));
+      else {
+        seen.add(nameKey(it.name));
+        valid.push(it.input!);
       }
-      if (opts.dryRun) {
-        added++;
-        continue;
+    }
+    for (let i = 0; i < valid.length; i += LOAD_BATCH) {
+      const batch = { places: valid.slice(i, i + LOAD_BATCH), dry_run: Boolean(opts.dryRun) };
+      let r = await rt.invoke("add_places", batch);
+      let result = r.status === "ok" ? r.result : null;
+      if (r.status === "needs_confirmation") {
+        // naming the file is the confirmation; --dry-run is the preview
+        r = await rt.invoke("confirm", { token: r.token });
+        result = r.status === "ok" ? (r.result as { result: unknown }).result : null;
       }
-      try {
-        const r = await rt.invoke("add_place", it.input!);
-        if (r.status === "ok") added++;
-      } catch (e) {
-        if ((e as Error).message.includes(E.placeExistsMark))
-          skipped.push(T.place.loadExists(it.name));
-        else failed.push(T.place.loadLineError(it.line, it.name, (e as Error).message));
-      }
-      existing.add(it.name.replace(/\s+/g, "").toLowerCase());
+      const done = result as { added: number; skipped: string[] };
+      added += done.added;
+      skipped.push(...done.skipped.map((name) => T.place.loadExists(name)));
     }
     if (rt.json)
       return console.log(JSON.stringify({ added, skipped, failed, dryRun: Boolean(opts.dryRun) }));

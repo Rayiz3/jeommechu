@@ -6,6 +6,7 @@ import { summaries } from "../messages/tools";
 import { confirmTokens, events } from "../store/schema";
 import {
   defineTool,
+  type Effect,
   type InvokeResult,
   ok,
   type ToolContext,
@@ -27,9 +28,17 @@ export type ExecutedListener = (e: {
   result: unknown;
 }) => void;
 
+export interface ToolSchema {
+  name: string;
+  description: string;
+  effect: Effect;
+  inputSchema: unknown;
+}
+
 export class ToolRegistry {
   private readonly tools = new Map<string, ToolDef<any>>();
   private readonly listeners: ExecutedListener[] = [];
+  private schemaCache: ToolSchema[] | null = null;
 
   constructor(defs: ToolDef<any>[]) {
     for (const def of [...defs, ...this.systemTools()]) {
@@ -60,14 +69,15 @@ export class ToolRegistry {
     return def;
   }
 
-  /** JSON Schema of each tool, as given to LLMs and MCP clients. */
-  schemas(): { name: string; description: string; effect: string; inputSchema: unknown }[] {
-    return this.list().map((t) => ({
+  /** JSON Schema of each tool, as given to LLMs and MCP clients. Built once: tools never change. */
+  schemas(): ToolSchema[] {
+    this.schemaCache ??= this.list().map((t) => ({
       name: t.name,
       description: t.description,
       effect: t.effect,
       inputSchema: z.toJSONSchema(t.input, { io: "input" }),
     }));
+    return this.schemaCache;
   }
 
   async invoke(name: string, rawInput: unknown, ctx: ToolContext): Promise<InvokeResult> {

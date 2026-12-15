@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { localClock } from "../src/domain/clock";
 import { checkTeamTimes, feedbackTimeOf, resolveTeamSettings } from "../src/domain/settings";
 import {
   DECLINE_FEEDBACK,
@@ -7,9 +8,10 @@ import {
   parseClock,
   parseDelay,
   parseTimeCommand,
+  ratingOnly,
   stripSlackMarkup,
 } from "../src/llm/rules";
-import { dueJobs, isKoreanHoliday, localClock } from "../src/scheduler";
+import { dueJobs, isKoreanHoliday } from "../src/scheduler";
 
 const places = [
   { id: "p_gukbap", name: "할매국밥" },
@@ -184,6 +186,13 @@ describe("notification times", () => {
 });
 
 describe("replies to the feedback question", () => {
+  it("takes a bare rating, but not a review with a rating in it", () => {
+    for (const t of ["4점", "4점이요", "별 4개", "4/5", "4", "★★★★", "★★★★☆", "⭐⭐⭐⭐"])
+      expect(ratingOnly(t), t).toBe(4);
+    for (const t of ["4점인데 짰어요", "★★★★ 근데 멀어요", "6점", "45", "맛있었어요"])
+      expect(ratingOnly(t), t).toBeNull();
+  });
+
   it("reads a rating and tags from free text", () => {
     expect(feedbackFromText("4점! 근데 좀 짰어요")).toEqual({ rating: 4, tags: ["salty"] });
     expect(feedbackFromText("맛있었고 양 많았어요. 웨이팅 좀 있었음")).toEqual({

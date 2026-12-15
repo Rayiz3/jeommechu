@@ -68,6 +68,27 @@ describe("places", () => {
     expect(matchScore("국빱", "할매국밥")).toBeGreaterThan(0);
   });
 
+  it("add_places skips known names and repeats, and is undone as a whole", async () => {
+    await addPlace("할매국밥", "korean");
+    const rows = [
+      { name: "할매 국밥", genre: "korean" },
+      { name: "새집", genre: "snack" },
+      { name: "새집", genre: "snack" },
+    ];
+    const preview = await call(alice, "add_places", { places: rows, dry_run: true });
+    expect(preview).toMatchObject({ added: 1, skipped: ["할매 국밥", "새집"] });
+    const names = async () =>
+      (await call(alice, "list_places")).places.map((p: any) => p.name).sort();
+    expect(await names()).toEqual(["할매국밥"]);
+
+    const ask = await registry.invoke("add_places", { places: rows }, alice);
+    if (ask.status !== "needs_confirmation") throw new Error("expected confirmation");
+    const done = await call(alice, "confirm", { token: ask.token });
+    expect(await names()).toEqual(["새집", "할매국밥"]);
+    await call(alice, "undo", { event_id: done.eventId });
+    expect(await names()).toEqual(["할매국밥"]);
+  });
+
   it("remove_place needs confirmation and can be undone", async () => {
     const id = await addPlace("마라탕", "chinese");
     const r = await registry.invoke("remove_place", { place_id: id }, alice);

@@ -252,6 +252,19 @@ const ASPECT_WORDS: [RegExp, string][] = [
   [/멀었|멀더|멀어서|너무\s*멀/, "far"],
 ];
 
+/**
+ * A reply that is a rating and nothing else: "4점", "별 4개", "4/5", "4", "★★★★☆". Anything more
+ * ("4점인데 짰어요") is null, so reviews with content still reach the LLM.
+ */
+export function ratingOnly(text: string): number | null {
+  const n = /^별?\s*([1-5])\s*(?:점|개|\/\s*5)?\s*(?:이에요|예요|요|이요)?[.!~ ]*$/.exec(
+    text.trim(),
+  );
+  if (n) return Number(n[1]);
+  const stars = /^((?:★|⭐️?){1,5})☆*[.!~ ]*$/u.exec(text.trim());
+  return stars ? stars[1]!.match(/★|⭐/gu)!.length : null;
+}
+
 /** Rating and tags from a free-text review, without an LLM. The text itself is kept as the note. */
 export function feedbackFromText(raw: string): { rating?: number; tags: string[] } {
   const text = stripSlackMarkup(raw);

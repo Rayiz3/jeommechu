@@ -1,8 +1,8 @@
 import { and, eq, gte } from "drizzle-orm";
 import { addDays, type DateStr } from "../core";
 import { aspectLabel } from "../domain/aspects";
+import { localClock } from "../domain/clock";
 import { feedbackTimeOf, resolveTeamSettings } from "../domain/settings";
-import { localClock } from "../scheduler";
 import type { DB } from "../store/db";
 import {
   dailySessions,

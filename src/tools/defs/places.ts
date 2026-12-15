@@ -6,7 +6,7 @@ import { errors as E } from "../../messages/errors";
 import { summaries } from "../../messages/tools";
 import { placeDetail } from "../../services/detail";
 import { activePlaces, searchPlaces } from "../../services/places";
-import { matchScore } from "../../services/search";
+import { matchScore, nameKey } from "../../services/search";
 import { places } from "../../store/schema";
 import { getTeam, placeIdField, placeView, requirePlace } from "../helpers";
 import { defineTool, ok, type ToolContext, ToolError } from "../types";
@@ -113,33 +113,73 @@ export const searchMapTool = defineTool({
   },
 });
 
+export const addPlaceInput = z
+  .object({
+    name: z.string().min(1).max(100).optional(),
+    genre: genreField.optional(),
+    price_min: price.optional(),
+    price_max: price.optional(),
+    distance_m: z
+      .number()
+      .int()
+      .min(0)
+      .max(50_000)
+      .optional()
+      .describe("Walking distance when coordinates are unknown"),
+    address: z.string().max(200).optional(),
+    lat: z.number().optional(),
+    lng: z.number().optional(),
+    hours: z.string().max(100).optional(),
+    note: z.string().max(500).optional(),
+    map: mapPlaceInput.optional().describe("A search_map result to import"),
+    allow_duplicate: z.boolean().optional(),
+  })
+  .refine((v) => v.map || (v.name && v.genre), { message: E.needNameGenreOrMap });
+
+function newPlace(ctx: ToolContext, teamId: string, input: z.output<typeof addPlaceInput>) {
+  return {
+    id: newId("p"),
+    teamId,
+    name: input.name ?? input.map!.name,
+    genre: input.genre ?? input.map!.genre,
+    category: input.map?.category ?? null,
+    lat: input.lat ?? input.map?.lat ?? null,
+    lng: input.lng ?? input.map?.lng ?? null,
+    address: input.address ?? input.map?.address ?? null,
+    distanceM: input.distance_m ?? null,
+    priceMin: input.price_min ?? null,
+    priceMax: input.price_max ?? null,
+    hours: input.hours ?? null,
+    note: input.note ?? null,
+    source: input.map ? ("kakao" as const) : ("manual" as const),
+    sourceId: input.map?.source_id ?? null,
+    sourceUrl: input.map?.url ?? null,
+    createdAt: ctx.now,
+  };
+}
+
+/** Undo of a bulk add. */
+function removeAdded(ctx: ToolContext, placeIds: string[], reason: string): void {
+  for (const id of placeIds) {
+    try {
+      ctx.db.delete(places).where(eq(places.id, id)).run();
+    } catch {
+      // referenced by visits/feedback: keep history, remove from the pool instead
+      ctx.db
+        .update(places)
+        .set({ removedAt: ctx.now, removedReason: reason })
+        .where(eq(places.id, id))
+        .run();
+    }
+  }
+}
+
 export const addPlaceTool = defineTool({
   name: "add_place",
   description:
     "Adds a place to the pool, either from manual fields or from a search_map result (`map`). " +
     "Refuses likely duplicates unless allow_duplicate is true.",
-  input: z
-    .object({
-      name: z.string().min(1).max(100).optional(),
-      genre: genreField.optional(),
-      price_min: price.optional(),
-      price_max: price.optional(),
-      distance_m: z
-        .number()
-        .int()
-        .min(0)
-        .max(50_000)
-        .optional()
-        .describe("Walking distance when coordinates are unknown"),
-      address: z.string().max(200).optional(),
-      lat: z.number().optional(),
-      lng: z.number().optional(),
-      hours: z.string().max(100).optional(),
-      note: z.string().max(500).optional(),
-      map: mapPlaceInput.optional().describe("A search_map result to import"),
-      allow_duplicate: z.boolean().optional(),
-    })
-    .refine((v) => v.map || (v.name && v.genre), { message: E.needNameGenreOrMap }),
+  input: addPlaceInput,
   effect: "write",
   handler: (ctx, input) => {
     const team = getTeam(ctx);
@@ -158,25 +198,7 @@ export const addPlaceTool = defineTool({
     }
     const row = ctx.db
       .insert(places)
-      .values({
-        id: newId("p"),
-        teamId: team.id,
-        name,
-        genre: input.genre ?? input.map!.genre,
-        category: input.map?.category ?? null,
-        lat: input.lat ?? input.map?.lat ?? null,
-        lng: input.lng ?? input.map?.lng ?? null,
-        address: input.address ?? input.map?.address ?? null,
-        distanceM: input.distance_m ?? null,
-        priceMin: input.price_min ?? null,
-        priceMax: input.price_max ?? null,
-        hours: input.hours ?? null,
-        note: input.note ?? null,
-        source: input.map ? "kakao" : "manual",
-        sourceId: input.map?.source_id ?? null,
-        sourceUrl: input.map?.url ?? null,
-        createdAt: ctx.now,
-      })
+      .values(newPlace(ctx, team.id, input))
       .returning()
       .get();
     return ok(placeView(row, team), { placeId: row.id });
@@ -188,6 +210,52 @@ export const addPlaceTool = defineTool({
       .where(eq(places.id, data.placeId))
       .run();
   },
+});
+
+export const addPlacesTool = defineTool({
+  name: "add_places",
+  description:
+    "Adds many places at once, such as rows of a file. Places already in the pool are skipped. " +
+    "Run with dry_run first to preview; the real run needs confirmation and is undone as a whole.",
+  input: z.object({
+    places: z.array(addPlaceInput).min(1).max(500),
+    dry_run: z.boolean().default(false),
+  }),
+  effect: "write",
+  confirm: (input) => !input.dry_run,
+  summarize: (input) => summaries.addPlaces(input.places.length),
+  handler: (ctx, input) => {
+    const team = getTeam(ctx);
+    const names = new Set<string>();
+    const sourceIds = new Set<string>();
+    for (const p of activePlaces(ctx.db, team.id)) {
+      names.add(nameKey(p.name));
+      if (p.source === "kakao" && p.sourceId) sourceIds.add(p.sourceId);
+    }
+    const fresh: ReturnType<typeof newPlace>[] = [];
+    const skipped: string[] = [];
+    for (const item of input.places) {
+      const row = newPlace(ctx, team.id, item);
+      const known =
+        names.has(nameKey(row.name)) || (row.sourceId !== null && sourceIds.has(row.sourceId));
+      if (known && !item.allow_duplicate) {
+        skipped.push(row.name);
+        continue;
+      }
+      names.add(nameKey(row.name));
+      if (row.sourceId) sourceIds.add(row.sourceId);
+      fresh.push(row);
+    }
+    if (!input.dry_run)
+      ctx.db.transaction((tx) => {
+        for (const row of fresh) tx.insert(places).values(row).run();
+      });
+    return ok(
+      { dryRun: input.dry_run, added: fresh.length, skipped },
+      input.dry_run || fresh.length === 0 ? undefined : { placeIds: fresh.map((r) => r.id) },
+    );
+  },
+  undo: (ctx, data: { placeIds: string[] }) => removeAdded(ctx, data.placeIds, "undo load"),
 });
 
 export const importPlacesTool = defineTool({
@@ -265,20 +333,7 @@ export const importPlacesTool = defineTool({
       { placeIds: ids },
     );
   },
-  undo: (ctx, data: { placeIds: string[] }) => {
-    for (const id of data.placeIds) {
-      try {
-        ctx.db.delete(places).where(eq(places.id, id)).run();
-      } catch {
-        // referenced by visits/feedback: keep history, remove from the pool instead
-        ctx.db
-          .update(places)
-          .set({ removedAt: ctx.now, removedReason: "undo import" })
-          .where(eq(places.id, id))
-          .run();
-      }
-    }
-  },
+  undo: (ctx, data: { placeIds: string[] }) => removeAdded(ctx, data.placeIds, "undo import"),
 });
 
 export const getPlaceTool = defineTool({

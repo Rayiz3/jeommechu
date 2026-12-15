@@ -29,12 +29,10 @@ export const INSTRUCTIONS = `JMC는 팀 점심 메뉴 추천 도구예요.
 - 사용자에게는 한국어로 답하세요.`;
 
 export function toolList(registry: ToolRegistry): Tool[] {
-  return registry.list().map((t) => ({
+  return registry.schemas().map((t) => ({
     name: t.name,
     description: t.description,
-    inputSchema: cleanSchema(
-      registry.schemas().find((s) => s.name === t.name)!.inputSchema,
-    ) as Tool["inputSchema"],
+    inputSchema: cleanSchema(t.inputSchema) as Tool["inputSchema"],
     annotations: {
       readOnlyHint: t.effect === "read",
       destructiveHint: t.effect === "destructive",

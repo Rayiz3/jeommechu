@@ -3,9 +3,6 @@
  * See ./index.ts for how to edit. Functions take the values to fill in.
  */
 
-/** `jmc place load` looks for this text to count a duplicate as skipped, not failed. */
-const placeExistsMark = "이미 풀에 있는 지점이에요";
-
 export const errors = {
   // ── tool registry and confirmation ──────────────────────────────────────────
   unknownTool: (name: string) => `알 수 없는 도구: ${name}`,
@@ -47,8 +44,7 @@ export const errors = {
   placeNotFound: (id: string) => `지점을 찾을 수 없어요: ${id}`,
   placeRemoved: (name: string) => `풀에서 제거된 지점이에요: ${name}`,
   notRemoved: (name: string) => `제거된 지점이 아니에요: ${name}`,
-  placeExistsMark,
-  placeExists: (name: string, id: string) => `${placeExistsMark}: ${name} (${id})`,
+  placeExists: (name: string, id: string) => `이미 풀에 있는 지점이에요: ${name} (${id})`,
   needNameGenreOrMap: "name과 genre, 또는 map이 필요해요.",
   nothingToChange: "바꿀 항목이 없어요.",
   notBanned: (name: string) => `밴 중인 지점이 아니에요: ${name}`,
