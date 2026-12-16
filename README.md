@@ -1,8 +1,53 @@
-# JMC - 점심 메뉴 추천
+<p align="center">
+  <img src="docs/images/logo.svg" width="120" alt="JMC 로고">
+</p>
 
-JMC는 팀의 점심 메뉴를 골라 주는 셀프 호스팅 오픈소스 도구입니다. 이름은 "점심 메뉴 추천"이면서 "저녁 메뉴 추천"이기도 합니다.
+<h1 align="center">JMC - 점심 메뉴 추천</h1>
 
-팀 기기 한 대에서 서버로 돌리고, 팀원은 Slack, Claude·ChatGPT 같은 MCP 클라이언트, 터미널(CLI)로 씁니다. 매일 점심 시각에 Slack 채널로 추천 카드를 보내고, 점심 뒤에는 각자에게 후기를 묻습니다. 그렇게 모인 방문 기록과 평가가 다음 추천에 반영됩니다.
+<p align="center">
+  <b>"오늘 점심 뭐 먹을까요?", 제가 정해드리겠습니다.</b>
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/version-0.1.0-DDB040" alt="버전 0.1.0">
+  <img src="https://img.shields.io/badge/Node.js-24%2B-5FA04E?logo=nodedotjs&logoColor=white" alt="Node.js 24 이상">
+  <img src="https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white" alt="Docker Compose">
+</p>
+
+<table align="center">
+  <tr>
+    <td><a href="#설치"><b>설치</b></a></td>
+    <td>요구 사항, Docker·터미널 방식</td>
+    <td><a href="#첫-설정"><b>첫 설정</b></a></td>
+    <td>팀, 지점, 점심 시각 정하기</td>
+  </tr>
+  <tr>
+    <td><a href="#운영"><b>운영</b></a></td>
+    <td>백업과 복원</td>
+    <td><a href="#slack"><b>Slack</b></a></td>
+    <td>연동과 사용 방법</td>
+  </tr>
+  <tr>
+    <td><a href="#mcp"><b>MCP</b></a></td>
+    <td>Claude·ChatGPT 등과 연동</td>
+    <td><a href="#권한과-보안"><b>권한과 보안</b></a></td>
+    <td>사용자 확인과 서버 접근</td>
+  </tr>
+  <tr>
+    <td><a href="#기능-상세"><b>기능 상세</b></a></td>
+    <td>도구와 CLI 명령어 목록</td>
+    <td><a href="#개발"><b>개발</b></a></td>
+    <td>개발 명령과 폴더 구조</td>
+  </tr>
+</table>
+
+---
+
+JMC는 팀의 점심 메뉴를 골라 주는 셀프 호스팅 오픈소스 도구입니다. 팀 기기 한 대에서 서버로 돌리고, 팀원은 Slack, Claude·ChatGPT 같은 MCP 클라이언트, 터미널(CLI)로 씁니다. 매일 점심 시각에 Slack 채널로 추천 카드를 보내고, 점심 뒤에는 각자에게 후기를 묻습니다. 그렇게 모인 방문 기록과 평가가 다음 추천에 반영됩니다.
+
+<p align="center">
+  <img src="docs/images/slack-lunch-card.png" width="680" alt="Slack 점심 카드: 후보 세 곳 중 하나가 결정된 모습과 다시 뽑기, 오늘 패스 버튼">
+</p>
 
 ## 할 수 있는 일
 
@@ -245,6 +290,16 @@ jmc place add --name 할매국밥 --genre korean --distance-m 150 --price-max 10
 
 **파일에서 불러오기**: 다른 서버에서 내보낸 CSV·JSON은 `jmc place load <파일>`로 넣습니다([백업과 복원](#백업과-복원) 참고).
 
+**별칭 붙이기**: 팀에서 부르는 이름이 따로 있으면 별칭으로 등록합니다. 별칭은 CLI, Slack 답장, MCP에서 이름처럼 쓸 수 있습니다.
+
+```bash
+jmc place alias add "양궈푸마라탕 가락점" 마라집 양궈    # 여러 개를 한 번에
+jmc place show 마라집                                     # 별칭으로 조회
+jmc place alias remove 마라집 양궈                        # 별칭 떼기
+```
+
+- 별칭은 지점마다 10개까지이고, 다른 지점의 이름이나 별칭과 겹칠 수 없습니다.
+
 **정리하기**
 
 - `jmc place list`로 목록을 보고, `jmc place edit <지점>`으로 가격·거리 등을 고칩니다.
@@ -471,6 +526,8 @@ Slack(자연어), MCP, CLI가 모두 같은 도구를 씁니다. `jmc tools --js
 | `add_places` | 지점 여러 곳을 한 번에 추가 (이미 있는 곳은 건너뜀) | |
 | `import_places` | 팀 위치 주변 음식점을 지도에서 일괄 추가 | 카카오 키 필요 |
 | `update_place` | 지점 속성 수정 | |
+| `add_place_alias` | 지점에 별칭 붙이기 | |
+| `remove_place_alias` | 지점에서 별칭 떼기 | |
 | `remove_place` | 풀에서 제거 (기록은 남고 복원 가능) | 확인 필요 |
 | `restore_place` | 제거한 지점 복원 | |
 | `ban_place` | 기간을 정해 지점 숨기기 (팀 전체 또는 나만) | |
@@ -560,6 +617,8 @@ Slack에서는 대화 위치에 따라 모델에게 주는 도구가 다릅니�
 | `jmc place add` | 지점 추가 (직접 입력 또는 `--from-map <검색어>`) | |
 | `jmc place import` | 팀 위치 주변 음식점을 지도에서 일괄 가져오기 | |
 | `jmc place edit <지점>` | 지점 속성 수정 (`--clear price-min,hours`로 비우기) | |
+| `jmc place alias add <지점> <별칭...>` | 별칭 붙이기 (검색할 때 이름처럼 쓸 수 있음) | |
+| `jmc place alias remove <지점> <별칭...>` | 별칭 떼기 | |
 | `jmc place remove <지점>` | 풀에서 제거 (기록 유지, 확인 필요) | |
 | `jmc place restore <지점>` | 제거한 지점 복원 | |
 | `jmc place export` | CSV·JSON으로 내보내기 | 서버 기기 |
