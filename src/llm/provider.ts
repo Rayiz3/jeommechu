@@ -24,7 +24,7 @@ export interface Llm extends LlmConfig {
 
 export const DEFAULT_MODELS: Record<LlmProviderName, string> = {
   anthropic: "claude-haiku-5-5",
-  openai: "gpt-5-mini",
+  openai: "gpt-6-luna",
   ollama: "qwen3:8b",
 };
 
