@@ -1,0 +1,1 @@
+ALTER TABLE `places` ADD `aliases` text DEFAULT '[]' NOT NULL;

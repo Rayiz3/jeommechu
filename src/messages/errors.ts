@@ -45,6 +45,11 @@ export const errors = {
   placeRemoved: (name: string) => `풀에서 제거된 지점이에요: ${name}`,
   notRemoved: (name: string) => `제거된 지점이 아니에요: ${name}`,
   placeExists: (name: string, id: string) => `이미 풀에 있는 지점이에요: ${name} (${id})`,
+  aliasTaken: (alias: string, name: string, id: string) =>
+    `'${alias}'은(는) 이미 다른 지점이 쓰는 이름이에요: ${name} (${id})`,
+  aliasAlready: (name: string) => `이미 '${name}'의 이름이나 별칭이에요.`,
+  aliasNotFound: (name: string, alias: string) => `'${name}'에 없는 별칭이에요: ${alias}`,
+  tooManyAliases: (max: number) => `별칭은 지점마다 ${max}개까지 붙일 수 있어요.`,
   needNameGenreOrMap: "name과 genre, 또는 map이 필요해요.",
   nothingToChange: "바꿀 항목이 없어요.",
   notBanned: (name: string) => `밴 중인 지점이 아니에요: ${name}`,

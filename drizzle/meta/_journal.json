@@ -50,6 +50,13 @@
       "when": 1797167052101,
       "tag": "0006_member_visits",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1797396982341,
+      "tag": "0007_place_aliases",
+      "breakpoints": true
     }
   ]
 }

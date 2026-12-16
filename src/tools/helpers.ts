@@ -86,6 +86,7 @@ export function requirePlace(
 export interface PlaceView {
   id: string;
   name: string;
+  aliases: string[];
   genre: string;
   genreLabel: string;
   distanceM: number | null;
@@ -103,6 +104,7 @@ export function placeView(p: Place, team: Team): PlaceView {
   return {
     id: p.id,
     name: p.name,
+    aliases: p.aliases,
     genre: p.genre,
     genreLabel: genreLabel(p.genre),
     distanceM: placeDistance(p, team),

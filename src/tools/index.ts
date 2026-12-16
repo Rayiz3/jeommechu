@@ -14,11 +14,13 @@ import {
   setMemberRoleTool,
 } from "./defs/members";
 import {
+  addPlaceAliasTool,
   addPlacesTool,
   addPlaceTool,
   getPlaceTool,
   importPlacesTool,
   listPlacesTool,
+  removePlaceAliasTool,
   removePlaceTool,
   restorePlaceTool,
   searchMapTool,
@@ -68,6 +70,8 @@ export function createRegistry(): ToolRegistry {
     addPlacesTool,
     importPlacesTool,
     updatePlaceTool,
+    addPlaceAliasTool,
+    removePlaceAliasTool,
     removePlaceTool,
     restorePlaceTool,
     banPlaceTool,

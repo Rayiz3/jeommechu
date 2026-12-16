@@ -26,7 +26,9 @@ function placeRows(list: Any[]): string {
   return table(
     list.map((p) => [
       p.id,
-      p.name + (p.removed ? " (제거됨)" : ""),
+      p.name +
+        (p.aliases.length ? ` (${p.aliases.join(", ")})` : "") +
+        (p.removed ? " (제거됨)" : ""),
       p.genreLabel,
       formatDistance(p.distanceM),
       formatPrice(p.price),
@@ -115,6 +117,7 @@ export const toolResults: Record<string, (r: Any) => string> = {
     return [
       `${r.name} (${r.id})${r.removed ? "  [풀에서 제거됨]" : ""}`,
       `${r.genreLabel} · ${formatDistance(r.distanceM)} · ${formatPrice(r.price)}${r.address ? ` · ${r.address}` : ""}`,
+      r.aliases.length ? `별칭: ${r.aliases.join(", ")}` : null,
       r.hours ? `영업시간: ${r.hours}` : null,
       r.note ? `메모: ${r.note}` : null,
       `평점: ${r.teamRating?.toFixed(1) ?? "-"} (${r.ratingCount}건)${r.myAverage ? ` · 내 평균 ${r.myAverage.toFixed(1)}` : ""}`,
@@ -154,6 +157,10 @@ export const toolResults: Record<string, (r: Any) => string> = {
       .filter(Boolean)
       .join("\n"),
   update_place: (r) => `✏️ 수정했어요: ${r.place.name} (${r.changed.join(", ")})`,
+  add_place_alias: (r) =>
+    `🏷️ ${r.place.name}에 별칭을 붙였어요: ${r.added.join(", ")} (전체: ${r.place.aliases.join(", ")})`,
+  remove_place_alias: (r) =>
+    `🏷️ ${r.place.name}에서 별칭을 뗐어요: ${r.removed.join(", ")} (남은 별칭: ${r.place.aliases.join(", ") || "없음"})`,
   remove_place: (r) => `🗑️ 풀에서 제거했어요: ${r.name}`,
   restore_place: (r) => `♻️ 복원했어요: ${r.name}`,
   get_today: today,

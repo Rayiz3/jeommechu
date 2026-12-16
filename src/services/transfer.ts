@@ -24,6 +24,7 @@ import {
 
 export const PLACE_COLUMNS = [
   "name",
+  "aliases",
   "genre",
   "address",
   "lat",
@@ -51,6 +52,7 @@ export function placeRows(db: DB, teamId: string, includeRemoved = false): Place
     .sort((a, b) => a.name.localeCompare(b.name, "ko"))
     .map((p: Place) => ({
       name: p.name,
+      aliases: p.aliases.join("|") || null,
       genre: p.genre,
       address: p.address,
       lat: p.lat,
@@ -166,8 +168,15 @@ export function loadItems(records: Record<string, unknown>[]): LoadItem[] {
       return { ...item, error: E.badGenre(genre) };
     const lat = num(r.lat);
     const lng = num(r.lng);
+    // "a|b" in exports, an array in list_places output
+    const aliases = (
+      Array.isArray(r.aliases) ? r.aliases.map(String) : (str(r.aliases) ?? "").split("|")
+    )
+      .map((a) => a.trim())
+      .filter(Boolean);
     const input: Record<string, unknown> = {
       name,
+      aliases: aliases.length ? aliases : undefined,
       genre,
       address: str(r.address),
       distance_m: int(r.distance_m ?? r.distanceM),

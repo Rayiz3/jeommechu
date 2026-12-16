@@ -71,6 +71,8 @@ export const places = sqliteTable(
     name: text("name").notNull(),
     genre: text("genre").notNull(),
     category: text("category"),
+    /** Other names the team uses for it. Searched like the name. */
+    aliases: text("aliases", { mode: "json" }).$type<string[]>().notNull().default([]),
     lat: real("lat"),
     lng: real("lng"),
     address: text("address"),

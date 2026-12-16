@@ -25,6 +25,7 @@ import {
 } from "../../services/admin";
 import { insertMember, teamMembers } from "../../services/members";
 import { createLoginCode } from "../../services/oauth";
+import { ALIAS_EXACT } from "../../services/places";
 import { buildScoreInput } from "../../services/recommendation";
 import { nameKey } from "../../services/search";
 import { issueToken, listTokens, revokeToken } from "../../services/tokens";
@@ -269,7 +270,8 @@ async function resolvePlace(
     match: number;
   }[];
   if (hits.length === 0) throw new CliError(T.placeNotFound(query));
-  if (hits[0]!.match >= 100) return hits[0]!.id;
+  // an exact name, or an alias (kept to one place)
+  if (hits[0]!.match >= ALIAS_EXACT) return hits[0]!.id;
   const hit = await choose(
     hits,
     (h) => `${h.name} (${h.genreLabel}) ${h.id}`,
@@ -1064,6 +1066,18 @@ toolCommand(place, "restore <place>", "restore_place", {
   omit: ["place_id"],
   build: async (rt, args) => ({ place_id: await resolvePlace(rt, args[0]!, true) }),
 });
+
+const placeAlias = place.command("alias").description(T.help.placeAlias);
+for (const [command, tool, description] of [
+  ["add <place> <alias...>", "add_place_alias", T.help.placeAliasAdd],
+  ["remove <place> <alias...>", "remove_place_alias", T.help.placeAliasRemove],
+] as const)
+  toolCommand(placeAlias, command, tool, {
+    description,
+    omit: ["place_id", "aliases"],
+    // commander passes a variadic argument as an array
+    build: async (rt, args) => ({ ...(await placeArg(rt, args)), aliases: args[1] }),
+  });
 
 place
   .command("export")

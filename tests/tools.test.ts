@@ -89,6 +89,24 @@ describe("places", () => {
     expect(await names()).toEqual(["할매국밥"]);
   });
 
+  it("aliases find the place, belong to one place, and can be undone", async () => {
+    const id = await addPlace("양궈푸마라탕 가락점", "chinese");
+    const other = await addPlace("라라마라탕", "chinese");
+    await call(alice, "add_place_alias", { place_id: id, aliases: ["마라집", "양궈"] });
+    const top = async (query: string) => (await call(bob, "search_places", { query }))[0];
+    expect(await top("마라집")).toMatchObject({ id, match: 99, aliases: ["마라집", "양궈"] });
+    await expect(
+      registry.invoke("add_place_alias", { place_id: other, aliases: ["마라 집"] }, alice),
+    ).rejects.toThrow(/이미 다른 지점/);
+    await expect(
+      registry.invoke("add_place", { name: "마라집", genre: "chinese" }, alice),
+    ).rejects.toThrow(/이미 풀에/);
+    await call(alice, "remove_place_alias", { place_id: id, aliases: ["마라집"] });
+    expect((await call(alice, "get_place", { place_id: id })).aliases).toEqual(["양궈"]);
+    await call(alice, "undo");
+    expect((await top("마라집")).id).toBe(id);
+  });
+
   it("remove_place needs confirmation and can be undone", async () => {
     const id = await addPlace("마라탕", "chinese");
     const r = await registry.invoke("remove_place", { place_id: id }, alice);

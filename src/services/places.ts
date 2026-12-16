@@ -65,7 +65,7 @@ export interface SearchHit {
   score: number;
 }
 
-/** Fuzzy search over the team's places by name, genre label and category. */
+/** Fuzzy search over the team's places by name, alias, genre label and category. */
 export function searchPlaces(
   db: DB,
   teamId: string,
@@ -78,6 +78,9 @@ export function searchPlaces(
   return rankPlaces(rows, query, opts.limit);
 }
 
+/** An exact alias, just below an exact name (100) so that a place really called that wins. */
+export const ALIAS_EXACT = 99;
+
 /** The same search over places already read, for several queries in a row. */
 export function rankPlaces(rows: Place[], query: string, limit = 10): SearchHit[] {
   const hits: SearchHit[] = [];
@@ -88,6 +91,7 @@ export function rankPlaces(rows: Place[], query: string, limit = 10): SearchHit[
     }
     const score = Math.max(
       matchScore(query, place.name),
+      ...place.aliases.map((a) => Math.min(ALIAS_EXACT, matchScore(query, a))),
       matchScore(query, genreLabel(place.genre)) * 0.5,
       place.category ? matchScore(query, place.category) * 0.4 : 0,
     );

@@ -6,12 +6,20 @@ import { errors as E } from "../../messages/errors";
 import { summaries } from "../../messages/tools";
 import { placeDetail } from "../../services/detail";
 import { activePlaces, searchPlaces } from "../../services/places";
-import { matchScore, nameKey } from "../../services/search";
-import { places } from "../../store/schema";
+import { nameKey } from "../../services/search";
+import { type Place, places } from "../../store/schema";
 import { getTeam, placeIdField, placeView, requirePlace } from "../helpers";
 import { defineTool, ok, type ToolContext, ToolError } from "../types";
 
 const genreField = z.enum(GENRE_IDS).describe(`Genre ID: ${GENRE_IDS.join(", ")}`);
+/** `|` separates aliases in exported CSV files. */
+const aliasField = z
+  .string()
+  .trim()
+  .min(1)
+  .max(40)
+  .regex(/^[^|]+$/);
+const MAX_ALIASES = 10;
 const price = z.number().int().min(0).max(1_000_000);
 
 const mapPlaceInput = z.object({
@@ -35,7 +43,7 @@ function requireMap(ctx: ToolContext) {
 export const searchPlacesTool = defineTool({
   name: "search_places",
   description:
-    "Finds places in the team's pool by name, genre or vague wording (typos and Korean initial consonants are OK). " +
+    "Finds places in the team's pool by name, alias, genre or vague wording (typos and Korean initial consonants are OK). " +
     "Use it to turn phrases like '어제 그 국밥집' into a place ID before other tools.",
   input: z.object({
     query: z.string().min(1),
@@ -131,10 +139,30 @@ export const addPlaceInput = z
     lng: z.number().optional(),
     hours: z.string().max(100).optional(),
     note: z.string().max(500).optional(),
+    aliases: z
+      .array(aliasField)
+      .max(MAX_ALIASES)
+      .optional()
+      .describe("Other names the team uses for this place"),
     map: mapPlaceInput.optional().describe("A search_map result to import"),
     allow_duplicate: z.boolean().optional(),
   })
   .refine((v) => v.map || (v.name && v.genre), { message: E.needNameGenreOrMap });
+
+function uniqueAliases(aliases: string[]): string[] {
+  return [...new Map(aliases.map((a) => [nameKey(a), a] as const).reverse()).values()].reverse();
+}
+
+const isCalled = (p: Place, name: string) =>
+  [p.name, ...p.aliases].some((n) => nameKey(n) === nameKey(name));
+
+/** An alias must point to one place: refuses names and aliases other places already use. */
+function requireFreeAliases(pool: Place[], aliases: string[], ownId?: string): void {
+  for (const alias of aliases) {
+    const other = pool.find((p) => p.id !== ownId && isCalled(p, alias));
+    if (other) throw new ToolError("conflict", E.aliasTaken(alias, other.name, other.id));
+  }
+}
 
 function newPlace(ctx: ToolContext, teamId: string, input: z.output<typeof addPlaceInput>) {
   return {
@@ -143,6 +171,7 @@ function newPlace(ctx: ToolContext, teamId: string, input: z.output<typeof addPl
     name: input.name ?? input.map!.name,
     genre: input.genre ?? input.map!.genre,
     category: input.map?.category ?? null,
+    aliases: uniqueAliases(input.aliases ?? []),
     lat: input.lat ?? input.map?.lat ?? null,
     lng: input.lng ?? input.map?.lng ?? null,
     address: input.address ?? input.map?.address ?? null,
@@ -184,11 +213,13 @@ export const addPlaceTool = defineTool({
   handler: (ctx, input) => {
     const team = getTeam(ctx);
     const name = input.name ?? input.map!.name;
+    const pool = activePlaces(ctx.db, team.id);
+    requireFreeAliases(pool, input.aliases ?? []);
     if (!input.allow_duplicate) {
-      const existing = activePlaces(ctx.db, team.id).find(
+      const existing = pool.find(
         (p) =>
           (input.map && p.source === "kakao" && p.sourceId === input.map.source_id) ||
-          matchScore(name, p.name) === 100,
+          isCalled(p, name),
       );
       if (existing) {
         throw new ToolError("conflict", E.placeExists(existing.name, existing.id), {
@@ -229,7 +260,7 @@ export const addPlacesTool = defineTool({
     const names = new Set<string>();
     const sourceIds = new Set<string>();
     for (const p of activePlaces(ctx.db, team.id)) {
-      names.add(nameKey(p.name));
+      for (const n of [p.name, ...p.aliases]) names.add(nameKey(n));
       if (p.source === "kakao" && p.sourceId) sourceIds.add(p.sourceId);
     }
     const fresh: ReturnType<typeof newPlace>[] = [];
@@ -418,6 +449,70 @@ export const updatePlaceTool = defineTool({
       .set({ ...data.previous, updatedAt: ctx.now })
       .where(eq(places.id, data.placeId))
       .run();
+  },
+});
+
+/** Reads the place again, so undo keeps aliases changed since. */
+function changeAliases(ctx: ToolContext, placeId: string, change: (now: string[]) => string[]) {
+  const now = requirePlace(ctx, placeId, { includeRemoved: true }).aliases;
+  return ctx.db
+    .update(places)
+    .set({ aliases: change(now), updatedAt: ctx.now })
+    .where(eq(places.id, placeId))
+    .returning()
+    .get();
+}
+
+const without = (from: string[], drop: string[]) => {
+  const keys = new Set(drop.map(nameKey));
+  return from.filter((a) => !keys.has(nameKey(a)));
+};
+
+const aliasesInput = z.object({
+  place_id: placeIdField,
+  aliases: z.array(aliasField).min(1).max(MAX_ALIASES),
+});
+
+export const addPlaceAliasTool = defineTool({
+  name: "add_place_alias",
+  description:
+    "Gives a place other names the team uses (nicknames, short names). Every search finds the place by them. " +
+    "An alias can belong to one place only. To change the real name use update_place.",
+  input: aliasesInput,
+  effect: "write",
+  handler: (ctx, input) => {
+    const team = getTeam(ctx);
+    const place = requirePlace(ctx, input.place_id);
+    const added = uniqueAliases(input.aliases).filter((a) => !isCalled(place, a));
+    if (added.length === 0) throw new ToolError("conflict", E.aliasAlready(place.name));
+    if (place.aliases.length + added.length > MAX_ALIASES)
+      throw new ToolError("invalid_input", E.tooManyAliases(MAX_ALIASES));
+    requireFreeAliases(activePlaces(ctx.db, team.id), added, place.id);
+    const row = changeAliases(ctx, place.id, (now) => [...now, ...added]);
+    return ok({ place: placeView(row, team), added }, { placeId: place.id, added });
+  },
+  undo: (ctx, data: { placeId: string; added: string[] }) => {
+    changeAliases(ctx, data.placeId, (now) => without(now, data.added));
+  },
+});
+
+export const removePlaceAliasTool = defineTool({
+  name: "remove_place_alias",
+  description: "Removes aliases from a place. The place itself stays.",
+  input: aliasesInput,
+  effect: "write",
+  handler: (ctx, input) => {
+    const team = getTeam(ctx);
+    const place = requirePlace(ctx, input.place_id);
+    const left = without(place.aliases, input.aliases);
+    const removed = place.aliases.filter((a) => !left.includes(a));
+    if (removed.length === 0)
+      throw new ToolError("not_found", E.aliasNotFound(place.name, input.aliases.join(", ")));
+    const row = changeAliases(ctx, place.id, () => left);
+    return ok({ place: placeView(row, team), removed }, { placeId: place.id, removed });
+  },
+  undo: (ctx, data: { placeId: string; removed: string[] }) => {
+    changeAliases(ctx, data.placeId, (now) => [...without(now, data.removed), ...data.removed]);
   },
 });
 

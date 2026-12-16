@@ -1,6 +1,6 @@
 # JMC 설계 문서
 
-> 상태: 초안 (마지막 갱신 2026-12-15: 지도 수집을 결과 수에 따라 영역 분할로(2장), 파일 불러오기를 `add_places` 도구로(7.2, 9장), 별점만 있는 후기 답장은 LLM 없이 처리(6.1), 3장·8.2절의 낡은 서술 정리. 2026-12-14: 사람에게 보이는 문구를 `src/messages/`로(5.6), Slack 긴 답 나눠 보내기(6.5), 주말 알림 없음 명시(5.1), Slack 앱 만들기 링크(5.5), Docker 없이 터미널 실행과 `--env` 옵션(9.1, 11.4), Slack 매니페스트에 `channels:read`·`groups:read` 추가(5.5), 카카오 API 단계별 확인 스크립트(14.1), 기술 스택을 구현에 맞춤(express 유지, `@clack/prompts`·pino 도입, 11.1), 8.4·12.3·14.1의 낡은 서술 정리. 2026-12-13: 따로 먹은 곳 답장 처리와 맥락별 도구 목록(5.1, 6.4), 개인별 쿨타임과 불참 보고(4.8), 시뮬레이터(4.10), 대화형 첫 설정(9.1), 백업·복원과 지점 내보내기·불러오기·영구 삭제(9.2), CLI 원격 모드(9.1), 'Slack으로 로그인'과 OAuth 앱 허용 목록(8.3), 범위 제외 3건, 신원 확인과 신뢰 경계(8.3) 명시, Slack 알림 시각과 후기 답장 처리(5.1, 5.2, 10), 팀원별 피드백 요청(8.2), OAuth 커넥터(8.3), Docker 배포, 원격 프록시 재연결, 운영 형태(11.4) 명시, 2단계 LLM 파싱, Ollama 네이티브 연동, 키 관리(`jmc config`), 개인 토큰, MCP(stdio·원격) 구현)
+> 상태: 초안 (마지막 갱신 2026-12-16: 지점 별칭(3장, 7.2, 9장). 2026-12-15: 지도 수집을 결과 수에 따라 영역 분할로(2장), 파일 불러오기를 `add_places` 도구로(7.2, 9장), 별점만 있는 후기 답장은 LLM 없이 처리(6.1), 3장·8.2절의 낡은 서술 정리. 2026-12-14: 사람에게 보이는 문구를 `src/messages/`로(5.6), Slack 긴 답 나눠 보내기(6.5), 주말 알림 없음 명시(5.1), Slack 앱 만들기 링크(5.5), Docker 없이 터미널 실행과 `--env` 옵션(9.1, 11.4), Slack 매니페스트에 `channels:read`·`groups:read` 추가(5.5), 카카오 API 단계별 확인 스크립트(14.1), 기술 스택을 구현에 맞춤(express 유지, `@clack/prompts`·pino 도입, 11.1), 8.4·12.3·14.1의 낡은 서술 정리. 2026-12-13: 따로 먹은 곳 답장 처리와 맥락별 도구 목록(5.1, 6.4), 개인별 쿨타임과 불참 보고(4.8), 시뮬레이터(4.10), 대화형 첫 설정(9.1), 백업·복원과 지점 내보내기·불러오기·영구 삭제(9.2), CLI 원격 모드(9.1), 'Slack으로 로그인'과 OAuth 앱 허용 목록(8.3), 범위 제외 3건, 신원 확인과 신뢰 경계(8.3) 명시, Slack 알림 시각과 후기 답장 처리(5.1, 5.2, 10), 팀원별 피드백 요청(8.2), OAuth 커넥터(8.3), Docker 배포, 원격 프록시 재연결, 운영 형태(11.4) 명시, 2단계 LLM 파싱, Ollama 네이티브 연동, 키 관리(`jmc config`), 개인 토큰, MCP(stdio·원격) 구현)
 > 이름: **JMC** (점심 메뉴 추천 / 저녁 메뉴 추천의 중의적 표현) · CLI `jmc`
 
 점심 메뉴를 추천하는 셀프호스팅 오픈소스 도구. 팀 단위로 Slack 알림과 피드백을 주고받고, Claude나 Codex 같은 에이전트에서 MCP로도 쓸 수 있다.
@@ -64,7 +64,7 @@
 | ------------------ | ------------------------------------------------------------------------------------------------------------- |
 | `team`             | 이름, Slack 채널, 위치(lat/lng), 설정                                                                         |
 | `member`           | 팀, Slack user ID(팀 안에서 유일), 역할(admin/member), 개인 설정, `deactivated_at`(팀에서 빠짐)                |
-| `place`            | 이름, 장르, 위치, 거리, 가격대, 영업시간, 지도 출처 ID, 메모, `removed_at` |
+| `place`            | 이름, 별칭[], 장르, 위치, 거리, 가격대, 영업시간, 지도 출처 ID, 메모, `removed_at` |
 | `daily_session`    | 팀, 날짜, 제시된 후보(노출 이력), 확정 지점, 확정한 멤버, 상태                                                |
 | `visit`            | 팀, 지점, 날짜, 근거(점심 확정/피드백/정정), 출처                                                             |
 | `feedback`         | 멤버, 지점, 날짜, 평점, aspects[], 메모, 출처                                                                 |
@@ -75,6 +75,7 @@
 | `confirm_token`    | actor, 대기 중인 작업, 만료                                                                                   |
 
 - 지점 속성에는 사용자가 직접 넣은 값과 지도에서 가져온 값만 저장한다. 비쌈·웨이팅 같은 피드백 태그는 지점에 저장하지 않고, 추천할 때 최근 1년 피드백에서 감쇠 합(`aspectSignals`)으로 계산한다.
+- 별칭(`aliases`)은 팀이 부르는 다른 이름이다(지점마다 최대 10개). 이름과 똑같이 검색되므로 CLI, Slack 답장, MCP 어디서나 통한다. 풀에 있는 다른 지점의 이름이나 별칭과 겹치면 붙일 수 없고, 나중에 같은 이름의 지점이 들어오면 실제 이름이 별칭보다 먼저다 (결정 2026-12-16).
 - 지점 제거는 **소프트 삭제**(`removed_at`)로 처리한다. 방문 기록과 통계를 보존하기 위해서다.
 - 이벤트 로그는 undo, 감사, 파서 재처리의 근거가 된다.
 
@@ -428,6 +429,7 @@ defineTool({
 | `add_places(places[], dry_run?)`              | write (확인) | 여러 곳을 한 번에 추가(최대 500), 이미 있는 곳은 건너뜀. 되돌리기도 한 번에 |
 | `import_places(center?, radius, categories?)` | write (확인) | 지도 API로 일괄 수집, 미리보기 후 확정     |
 | `update_place(place_id, patch)`               | write        | 속성 수정 (manual 값)                      |
+| `add_place_alias(place_id, aliases[])` / `remove_place_alias` | write | 별칭 붙이기·떼기. 되돌리기 가능 |
 | `remove_place(place_id, reason?)`             | destructive  | 풀에서 제거 (소프트 삭제)                  |
 | `restore_place(place_id)`                     | write        | 제거 취소                                  |
 | `ban_place(place_id, days)` / `unban_place`   | write        | 기간 한정 숨김                             |
@@ -651,6 +653,8 @@ jmc place add --name … --genre … [--price-min 9000] [--price-max 11000] [--d
 jmc place add --from-map "<검색어>"
 jmc place import [--radius 700] [--dry-run]
 jmc place edit <place> [--genre] [--price-min] [--price-max] [--hours] [--note] [--clear price-min,hours]
+jmc place alias add <place> <alias...>     # 별칭은 <place> 자리와 검색에 이름처럼 쓸 수 있음
+jmc place alias remove <place> <alias...>
 jmc place remove <place> [--reason]
 jmc place restore <place>
 jmc place purge <place>                    # CLI·서버 기기 전용, admin. 방문·피드백·밴까지 영구 삭제, 지점 이름을 다시 입력해 확인
@@ -898,7 +902,7 @@ jmc config unset anthropic.api_key
 - 파싱용 기본 모델은 Claude Haiku 5.5(`claude-haiku-5-5`). 구조화 추출에는 작은 모델로 충분하고 호출 빈도가 낮아 비용이 작다.
 - `llm.provider`, `llm.model`로 OpenAI나 로컬 Ollama로 교체할 수 있다.
 - 작은 로컬 모델을 위해 "라우팅 → 의도별 스키마" 2단계 파싱을 둔다 (6.1절). Ollama는 기본으로 켜진다.
-- OpenAI 기본 모델 `gpt-5-mini`와 Ollama 기본 모델 `qwen3:8b`는 실제로 검증하지 않은 값이다. `llm.model`로 바꾼다.
+- OpenAI 기본 모델은 `gpt-6-luna`다. 이전 기본값 `gpt-5-mini`는 지원이 종료되어 바꿨다 (결정 2026-12-16). Ollama 기본 모델 `qwen3:8b`는 실제로 검증하지 않은 값이다. `llm.model`로 바꾼다.
 
 ### 12.5 로컬 모델 (Ollama)
 
@@ -973,6 +977,7 @@ JMC의 LLM 작업은 범위가 좁다(짧은 한국어 메시지, 맥락별 도�
 | 2026-12-15 | 지도 수집 방식 | 반경 격자 대신 결과 수가 45건을 넘는 영역만 4등분. 반경 300m에서도 45곳에서 잘리던 문제와, 반경 밖 지점이 섞이던 문제를 없앤다 | 2장 |
 | 2026-12-15 | 파일 불러오기 도구화 | CLI에 있던 중복 검사와 추가를 `add_places` 도구로 옮긴다. 원격 모드의 호출 수가 줄고 한 번에 되돌릴 수 있다 | 7.2, 9장 |
 | 2026-12-15 | 별점만 있는 답장 | 후기 질문에 "4점", "★★★★"처럼 별점만 답하면 LLM을 부르지 않는다. 다른 말이 붙으면 그대로 LLM이 읽는다 | 6.1절 |
+| 2026-12-16 | 지점 별칭 | 이름을 바꾸지 않고 팀이 부르는 이름을 여러 개 붙인다. 별칭 하나는 지점 하나만 가리킨다 | 3장, 7.2, 9장 |
 
 ### 13.2 데이터로 정할 항목
 
@@ -996,7 +1001,7 @@ JMC의 LLM 작업은 범위가 좁다(짧은 한국어 메시지, 맥락별 도�
 | core 추천 엔진 (필터, 점수, 쿨타임, softmax, 탐험 크레딧, 다양성, 팀 합산) | 완료, 단위 테스트 | `src/core` |
 | 저장소 (SQLite + Drizzle, 마이그레이션) | 완료 | `src/store`, `drizzle/` |
 | 도구 레지스트리 (검증, 권한, 2단계 확인, 이벤트 로그, undo) | 완료, 통합 테스트 | `src/tools` |
-| 도구 33개 (7.2절 전체 + `search_map`, `open_today`) + 시스템 도구 `confirm`, `undo` | 완료 | `src/tools/defs`, `src/tools/registry.ts` |
+| 도구 35개 (7.2절 전체 + `search_map`, `open_today`) + 시스템 도구 `confirm`, `undo` | 완료 | `src/tools/defs`, `src/tools/registry.ts` |
 | 팀원 관리 도구, Slack 신원 서비스 (자동 등록, 연결, 비활성, 채널 연결) | 완료, 통합 테스트 | `src/tools/defs/members.ts`, `src/services/members.ts` |
 | Slack 어댑터 (카드, 버튼, 스레드 답장, 멘션, DM, 피드백 DM, `/jmc`, 확인·되돌리기 버튼) | 완료, 가짜 Slack 클라이언트로 통합 테스트. **실제 Slack 워크스페이스에서는 미검증** | `src/adapters/slack` |
 | 스케줄러 (1분 간격, 근무일·한국 공휴일, 늦은 시작 시 피드백 시각 전까지 카드 발송) | 완료, 단위 테스트 | `src/scheduler` |

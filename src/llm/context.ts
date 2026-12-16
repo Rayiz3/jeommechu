@@ -41,7 +41,14 @@ export async function buildLlmContext(
   const hits = new Map<string, string>();
   const pool = words.length ? (known.places ?? activePlaces(ctx.db, team.id)) : [];
   for (const w of words)
-    for (const h of rankPlaces(pool, w, 5)) if (h.score >= 55) hits.set(h.place.id, h.place.name);
+    for (const h of rankPlaces(pool, w, 5))
+      if (h.score >= 55)
+        hits.set(
+          h.place.id,
+          h.place.aliases.length
+            ? `${h.place.name} (별칭: ${h.place.aliases.join(", ")})`
+            : h.place.name,
+        );
   if (hits.size)
     lines.push(
       `메시지와 비슷한 지점: ${[...hits]
