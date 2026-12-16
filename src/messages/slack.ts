@@ -1,6 +1,8 @@
 /**
  * Slack: everything the bot shows in Slack (DESIGN.md 5.6). See ./index.ts for how to edit.
  * Functions take the values to fill in; names come already escaped for Slack mrkdwn.
+ * Slack shows the asterisks as they are when a Korean particle or "(" follows a closing `*`,
+ * so put a space after bold text.
  */
 export const slack = {
   // ── help ────────────────────────────────────────────────────────────────────
@@ -20,7 +22,7 @@ export const slack = {
     pick: "결정",
     picked: "결정됨",
     confirmed: (by: string | null, name: string, inList: boolean) =>
-      `${by ? `${by}님이 ` : ""}*${name}*(으)로 확정했어요${inList ? "" : " (목록 밖)"}`,
+      `${by ? `${by}님이 ` : ""}확정했어요: *${name}*${inList ? "" : " (목록 밖)"}`,
     skipped: (names: string) => `🙅 오늘 패스: ${names}`,
     feedbackCount: (n: number) => `💬 피드백 ${n}명`,
     feedbackAverage: (avg: string) => `평균 ★${avg}`,
@@ -37,10 +39,10 @@ export const slack = {
 
   // ── feedback DM ─────────────────────────────────────────────────────────────
   feedback: {
-    question: (name: string) => `오늘 *${name}*에 가셨나요?`,
+    question: (name: string) => `오늘 가신 곳이 *${name}* 맞나요?`,
     questionAfterVisit: (name: string) => `📍 *${name}*, 어땠나요? 후기를 알려주세요.`,
     questionShort: (name: string) => `*${name}*, 어땠나요?`,
-    formHint: "별점과 태그를 고르고 *보내기*를 눌러 주세요. 안 해도 괜찮아요.",
+    formHint: "별점과 태그를 고르고 *보내기* 버튼을 눌러 주세요. 안 해도 괜찮아요.",
     /** Notification text of the form. */
     notify: (name: string) => `${name}, 어땠나요?`,
     submit: "보내기",
@@ -119,7 +121,7 @@ export const slack = {
   token: {
     loginCode: (name: string, code: string, mcpUrl: string | null) =>
       [
-        `🔐 *${name}*님의 JMC 로그인 코드예요 (10분 동안 한 번만 쓸 수 있어요, 본인에게만 보여요):`,
+        `🔐 *${name}* 님의 JMC 로그인 코드예요 (10분 동안 한 번만 쓸 수 있어요, 본인에게만 보여요):`,
         `*\`${code}\`*`,
         mcpUrl
           ? `claude.ai나 ChatGPT에서 커넥터 주소 \`${mcpUrl}\`를 추가하면 열리는 JMC 연결 화면에 이 코드를 넣어 주세요.`
@@ -127,7 +129,7 @@ export const slack = {
       ].join("\n"),
     issued: (name: string, token: string, until: string | null, id: string) =>
       [
-        `🔑 *${name}*님의 MCP 토큰이에요. 이 메시지는 본인에게만 보이고 다시 보여드릴 수 없어요.`,
+        `🔑 *${name}* 님의 MCP 토큰이에요. 이 메시지는 본인에게만 보이고 다시 보여드릴 수 없어요.`,
         `\`${token}\``,
         `만료: ${until ?? "없음"} · 폐기: CLI \`jmc token revoke ${id}\``,
         "Claude/Codex 설정: 원격 MCP 주소에 `Authorization: Bearer <토큰>` 헤더, 또는 `jmc mcp --server <주소> --token <토큰>`",
