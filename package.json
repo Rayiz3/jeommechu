@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "description": "JMC: self-hosted lunch (and dinner) recommender for teams",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "bin": {
     "jmc": "./dist/cli.mjs"

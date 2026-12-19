@@ -661,3 +661,7 @@ src/llm        답장 규칙 파서, LLM 파싱 (Anthropic·OpenAI·Ollama)
 src/keys.ts    설정과 비밀 값 (OS 키체인)
 src/scheduler  팀별 점심 카드·후기 DM 시각
 ```
+
+## 라이선스
+
+[MIT](LICENSE)
